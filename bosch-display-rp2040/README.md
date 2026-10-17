@@ -1,0 +1,106 @@
+# Bosch Classic Gen1 Pedelec – Rust display firmware
+
+Embedded Rust firmware for the **Waveshare RP2040-LCD-1.28** board that
+connects to a Bosch Classic (Gen 1) pedelec CAN bus and displays live bike
+data on the board's built-in 240 × 240 round LCD.
+
+## Hardware
+
+| Component | Details |
+|---|---|
+| MCU | RP2040 (dual-core Cortex-M0+, 125 MHz) |
+| Display | GC9A01A, 240 × 240 round IPS, SPI |
+| CAN | External **MCP2515** module (not on-board) |
+| CAN bus spec | 125 kbaud, 11-bit standard IDs |
+
+### Wiring
+
+#### Built-in LCD (no extra wiring needed)
+| Signal | GPIO |
+|--------|------|
+| SCK    | GP10 |
+| MOSI   | GP11 |
+| CS     | GP9  |
+| DC/RS  | GP8  |
+| RST    | GP12 |
+| Backlight | GP25 |
+
+#### External MCP2515 CAN controller
+| MCP2515 | GPIO | Notes |
+|---------|------|-------|
+| SCK     | GP2  | SPI0 |
+| SI (MOSI) | GP3 | SPI0 |
+| SO (MISO) | GP4 | SPI0 |
+| CS      | GP5  | active-low |
+| VDD     | 3.3 V | |
+| GND     | GND  | |
+
+Connect MCP2515 CANH/CANL to the bike's CAN bus (green/yellow wires).  
+The MCP2515 module must have an oscillator crystal; edit `CAN_OSC` in
+`src/main.rs` to match (`OscFreq::Mhz8` or `OscFreq::Mhz16`).
+
+## Display layout
+
+```
+           TURBO  [L]
+         ┄┄┄┄┄┄┄┄┄┄┄┄
+            25.1 km/h
+         ###--  72%
+           36V  +22°C
+         48 km    75%
+         ▓▓▓▓▓▓▓░░░░░
+         12 345.678 km
+           02h 15m
+```
+
+## HMI simulation (optional)
+
+Set `SIMULATE_HMI = true` in `src/main.rs` to act as a drop-in replacement
+for the original 2011/2012 Bosch Classic handlebar display.  
+The firmware will send `0x40` HMI control frames every 100 ms once the Drive
+Unit startup frame `0x20` has been received.  
+**The real Drive Unit must still be present** to handle battery keepalive
+(`0x23`) and DU ↔ BP authentication (`0x29`/`0x35`).
+
+## Building
+
+```bash
+# Install Rust (https://rustup.rs) and add the target
+rustup target add thumbv6m-none-eabi
+
+# Install probe-rs (flash + RTT logging)
+cargo install probe-rs-tools
+
+# Check / build
+cargo check
+cargo build --release
+
+# Flash via USB/SWD probe
+cargo run --release
+```
+
+### Manual flashing (no probe, USB mass-storage)
+
+```bash
+cargo build --release
+# Convert ELF → UF2
+elf2uf2-rs target/thumbv6m-none-eabi/release/bosch-display-rp2040 bosch-display.uf2
+# Hold BOOT button, connect USB → copy bosch-display.uf2 to the RPI-RP2 drive
+```
+
+## Project structure
+
+```
+src/
+  main.rs       – Embassy entry point, peripheral init, task spawning
+  protocol.rs   – CAN message IDs, parser, shared state (BoschState)
+  mcp2515.rs    – Blocking SPI driver for the MCP2515 CAN controller
+  ui.rs         – embedded-graphics rendering for the round LCD
+```
+
+## Dependencies
+
+- [Embassy](https://embassy.dev) – async embedded runtime for RP2040  
+- [mipidsi](https://docs.rs/mipidsi) – display driver (GC9A01A)  
+- [embedded-graphics](https://docs.rs/embedded-graphics) – 2-D drawing  
+- [embedded-hal-bus](https://docs.rs/embedded-hal-bus) – SPI bus sharing  

@@ -1,0 +1,2 @@
+# Bosch Classic Gen1 Pedelec Display
+python-can>=4.0.0

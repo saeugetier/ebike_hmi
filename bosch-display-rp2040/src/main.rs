@@ -1,0 +1,354 @@
+//! Bosch Classic Gen1 Pedelec – Embedded display firmware
+//!
+//! Target: Waveshare RP2040-LCD-1.28 (GC9A01A 240×240 round display)
+//!
+//! # Hardware wiring
+//!
+//! ## Built-in LCD (GC9A01A) – SPI1
+//! | Signal | GPIO |
+//! |--------|------|
+//! | SCK    | GP10 |
+//! | MOSI   | GP11 |
+//! | CS     | GP9  |
+//! | DC     | GP8  |
+//! | RST    | GP12 |
+//! | BL     | GP25 |
+//! | MISO   | GP28 (dummy – tied to GND or floating; LCD never reads back) |
+//!
+//! ## External MCP2515 CAN controller – SPI0
+//! | Signal | GPIO | Notes |
+//! |--------|------|-------|
+//! | SCK    | GP2  | |
+//! | MOSI   | GP3  | |
+//! | MISO   | GP4  | |
+//! | CS     | GP5  | active-low |
+//! | INT    | GP0  | active-low, not used in polling mode |
+//! | VDD    | 3.3V | |
+//! | GND    | GND  | |
+//!
+//! The MCP2515 needs a crystal.  Common modules use 8 MHz or 16 MHz –
+//! select the matching `OscFreq` constant below.
+//!
+//! # Feature flags (edit `SIMULATE_HMI` below)
+//! Set `SIMULATE_HMI = true` to send a 0x40 HMI control frame every 100 ms
+//! once the DU startup frame 0x20 has been received.  This lets the firmware
+//! act as a full drop-in replacement for the original Bosch Classic handlebar
+//! display.  The real Drive Unit must still be present to handle battery
+//! keepalive (0x23) and authentication (0x29/0x35).
+
+#![no_std]
+#![no_main]
+#![allow(async_fn_in_trait)]
+
+use embassy_executor::Spawner;
+use embassy_rp::gpio::{Level, Output};
+use embassy_rp::spi::{Blocking, Config as SpiConfig, Spi};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
+use embassy_time::{Delay, Duration, Timer};
+use embedded_graphics::{
+    draw_target::DrawTarget,
+    pixelcolor::Rgb565,
+    prelude::{Point, RgbColor, Size},
+    primitives::Rectangle,
+};
+use embedded_graphics_framebuf::FrameBuf;
+use embedded_hal_bus::spi::ExclusiveDevice;
+use {defmt_rtt as _, panic_probe as _};
+
+// embassy-usb-driver (transitive dep of embassy-rp) uses defmt 1.x which
+// requires _defmt_panic; panic-probe 0.3 doesn't provide it, so we do.
+#[no_mangle]
+unsafe extern "C" fn _defmt_panic() -> ! {
+    core::panic!();
+}
+
+mod mcp2515;
+mod protocol;
+mod ui;
+
+use mcp2515::{Mcp2515, OscFreq};
+use protocol::{
+    build_hmi_payload, parse_frame, AssistLevel, BoschState, BARS_MAX, DU_POWER_MAX,
+    HMI_INTERVAL_MS,
+};
+
+// ─── Configuration ───────────────────────────────────────────────────────────
+
+/// Set to `true` to act as an HMI replacement (sends 0x40 every 100 ms).
+/// The Drive Unit must still be present on the bus.
+const SIMULATE_HMI: bool = false;
+
+/// Crystal frequency of your MCP2515 module.  Most cheap breakout boards use
+/// 8 MHz; some use 16 MHz – check the crystal marking.
+const CAN_OSC: OscFreq = OscFreq::Mhz8;
+
+/// Show synthetic dashboard values when CAN hardware is unavailable.
+const DEMO_WHEN_NO_CAN: bool = true;
+
+// ─── Shared state ────────────────────────────────────────────────────────────
+
+static STATE: Mutex<CriticalSectionRawMutex, BoschState> = Mutex::new(BoschState::new());
+
+// Off-screen framebuffer (240x240xRgb565): draw full UI here, then flush once.
+static mut FRAMEBUFFER: [Rgb565; 240 * 240] = [Rgb565::BLACK; 240 * 240];
+
+// ─── Embassy entry point ─────────────────────────────────────────────────────
+
+#[embassy_executor::main]
+async fn main(spawner: Spawner) {
+    let p = embassy_rp::init(Default::default());
+
+    // ── LCD SPI1 ─────────────────────────────────────────────────────────────
+    // The GC9A01A only needs MOSI; we use GP28 as a dummy MISO because the
+    // embassy-rp full-duplex constructor requires a MISO pin.  GP28 maps to
+    // SPI1_RX on the RP2040 and can be left unconnected on the PCB.
+    let mut lcd_spi_cfg = SpiConfig::default();
+    lcd_spi_cfg.frequency = 62_500_000; // 62.5 MHz – max practical for GC9A01A
+
+    let lcd_spi: Spi<'_, _, Blocking> = Spi::new_blocking(
+        p.SPI1,
+        p.PIN_10, // SCK  – GP10
+        p.PIN_11, // MOSI – GP11
+        p.PIN_28, // MISO – GP28 (dummy)
+        lcd_spi_cfg,
+    );
+
+    let lcd_cs  = Output::new(p.PIN_9,  Level::High); // CS  – active-low
+    let lcd_dc  = Output::new(p.PIN_8,  Level::Low);  // DC/RS
+    let lcd_rst = Output::new(p.PIN_12, Level::High); // RST – active-low
+    let mut lcd_bl = Output::new(p.PIN_25, Level::Low); // Backlight
+
+    // Wrap the SPI bus in an ExclusiveDevice so mipidsi can drive CS
+    let spi_dev = ExclusiveDevice::new_no_delay(lcd_spi, lcd_cs).unwrap();
+
+    // Initialise the GC9A01A display
+    use display_interface_spi::SPIInterface;
+    use mipidsi::{
+        models::GC9A01,
+        options::{ColorInversion, ColorOrder},
+        Builder,
+    };
+
+    let di = SPIInterface::new(spi_dev, lcd_dc);
+    let display = Builder::new(GC9A01, di)
+        // Waveshare RP2040-LCD-1.28 commonly needs BGR + inverted color mode.
+        .color_order(ColorOrder::Bgr)
+        .invert_colors(ColorInversion::Inverted)
+        .reset_pin(lcd_rst)
+        .init(&mut Delay)
+        .unwrap();
+
+    // Turn on backlight after init
+    lcd_bl.set_high();
+
+    // ── CAN SPI0 ─────────────────────────────────────────────────────────────
+    let mut can_spi_cfg = SpiConfig::default();
+    can_spi_cfg.frequency = 8_000_000; // 8 MHz – well within MCP2515 spec (max 10 MHz)
+
+    let can_spi: Spi<'_, _, Blocking> = Spi::new_blocking(
+        p.SPI0,
+        p.PIN_2, // SCK  – GP2
+        p.PIN_3, // MOSI – GP3
+        p.PIN_4, // MISO – GP4
+        can_spi_cfg,
+    );
+    let can_cs = Output::new(p.PIN_5, Level::High);
+
+    let mut can = Mcp2515::new(can_spi, can_cs);
+
+    // ── Spawn tasks ───────────────────────────────────────────────────────────
+    spawner.spawn(display_task(display)).unwrap();
+
+    // Try to initialise MCP2515, but keep UI alive even if CAN hardware
+    // is currently not connected.
+    match can.init(CAN_OSC) {
+        Ok(()) => {
+            {
+                let mut state = STATE.lock().await;
+                state.can_available = true;
+            }
+            defmt::info!("MCP2515 initialised at 125 kbaud");
+            defmt::info!("LCD GC9A01A ready (240×240)");
+
+            // The CAN task takes ownership of `can`; we run it on the current core
+            // by directly awaiting it (it loops forever).
+            can_task(can).await;
+        }
+        Err(_) => {
+            {
+                let mut state = STATE.lock().await;
+                state.can_available = false;
+            }
+            defmt::warn!("MCP2515 missing or misconfigured; UI continues without CAN");
+            defmt::info!("LCD GC9A01A ready (240×240)");
+
+            if DEMO_WHEN_NO_CAN {
+                spawner.spawn(demo_task()).unwrap();
+                defmt::info!("Demo mode active (no CAN)");
+            }
+
+            loop {
+                Timer::after(Duration::from_millis(1000)).await;
+            }
+        }
+    }
+}
+
+// ─── CAN receive + optional HMI simulation task ──────────────────────────────
+
+/// Poll the MCP2515 for incoming frames, update shared state, and optionally
+/// send the 0x40 HMI frame every 100 ms.
+async fn can_task<SPI, CS>(mut can: Mcp2515<SPI, CS>)
+where
+    SPI: embedded_hal::spi::SpiBus<u8>,
+    CS:  embedded_hal::digital::OutputPin,
+{
+    let mut hmi_tick: u32 = 0; // counts 1-ms iterations
+
+    loop {
+        // ── Receive ──────────────────────────────────────────────────────────
+        match can.receive() {
+            Ok(Some(frame)) => {
+                let mut state = STATE.lock().await;
+                parse_frame(&frame, &mut state);
+                defmt::trace!(
+                    "CAN rx  id=0x{:03X} dlc={} data={=[u8]:02X}",
+                    frame.id,
+                    frame.dlc,
+                    &frame.data[..frame.dlc as usize],
+                );
+            }
+            Ok(None) => {}
+            Err(_) => {
+                defmt::warn!("MCP2515 receive error");
+            }
+        }
+
+        // ── HMI simulation (optional) ─────────────────────────────────────
+        if SIMULATE_HMI {
+            hmi_tick = hmi_tick.wrapping_add(1);
+            if hmi_tick >= HMI_INTERVAL_MS as u32 {
+                hmi_tick = 0;
+                let (du_init, assist, light) = {
+                    let s = STATE.lock().await;
+                    (s.du_initialized, s.assist_level, s.light_on)
+                };
+                if du_init {
+                    let payload = build_hmi_payload(assist, light);
+                    if let Err(_) = can.transmit(protocol::CAN_ID_HMI_CONTROL, &payload) {
+                        defmt::warn!("MCP2515 transmit error");
+                    }
+                }
+            }
+        }
+
+        Timer::after(Duration::from_millis(1)).await;
+    }
+}
+
+// ─── Display refresh task ────────────────────────────────────────────────────
+
+#[embassy_executor::task]
+async fn display_task(
+    mut display: mipidsi::Display<
+        display_interface_spi::SPIInterface<
+            embedded_hal_bus::spi::ExclusiveDevice<
+                embassy_rp::spi::Spi<'static, embassy_rp::peripherals::SPI1, embassy_rp::spi::Blocking>,
+                embassy_rp::gpio::Output<'static>,
+                embedded_hal_bus::spi::NoDelay,
+            >,
+            embassy_rp::gpio::Output<'static>,
+        >,
+        mipidsi::models::GC9A01,
+        embassy_rp::gpio::Output<'static>,
+    >,
+) {
+    let mut last_state: Option<BoschState> = None;
+    let full_area = Rectangle::new(Point::zero(), Size::new(240, 240));
+
+    let fb_mem: &mut [Rgb565; 240 * 240] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUFFER) };
+    let mut fb = FrameBuf::new(fb_mem, 240, 240);
+
+    ui::clear_screen(&mut fb);
+    let _ = display.fill_contiguous(&full_area, fb.data.iter().copied());
+
+    loop {
+        let state = {
+            let guard = STATE.lock().await;
+            guard.clone()
+        };
+
+        if last_state.as_ref() != Some(&state) {
+            ui::render(&mut fb, &state);
+            let _ = display.fill_contiguous(&full_area, fb.data.iter().copied());
+            last_state = Some(state);
+        }
+
+        // Refresh scan at 20 Hz; redraw still happens only on state changes.
+        Timer::after(Duration::from_millis(50)).await;
+    }
+}
+
+// ─── Demo mode task (no CAN attached) ───────────────────────────────────────
+
+#[embassy_executor::task]
+async fn demo_task() {
+    let mut speed_tenths: i16 = 0; // 0.1 km/h units
+    let mut speed_dir: i16 = 1;
+    let mut tick_100ms: u32 = 0;
+
+    loop {
+        {
+            let mut s = STATE.lock().await;
+
+            s.can_available = false;
+            s.du_initialized = true;
+
+            // Triangular waveform from 0.0 .. 35.0 km/h
+            speed_tenths += speed_dir;
+            if speed_tenths >= 350 {
+                speed_tenths = 350;
+                speed_dir = -1;
+            } else if speed_tenths <= 0 {
+                speed_tenths = 0;
+                speed_dir = 1;
+            }
+            s.speed_kmh = speed_tenths as f32 / 10.0;
+
+            tick_100ms = tick_100ms.wrapping_add(1);
+
+            // Slow-changing synthetic metrics.
+            let phase = (tick_100ms / 8) % 100;
+            let soc = if phase < 50 {
+                95 - phase as u8
+            } else {
+                45 + (phase as u8 - 50)
+            };
+            s.battery_soc = soc;
+            s.battery_bars = ((soc as u16 * BARS_MAX as u16 + 99) / 100) as u8;
+            s.battery_voltage = 32 + soc / 8;
+            s.battery_temp = 18 + ((tick_100ms / 20) % 12) as i8;
+            s.range_km = 35 + (soc / 2);
+
+            s.power_raw = ((speed_tenths as u32 * DU_POWER_MAX as u32) / 350) as u8;
+
+            s.assist_level = match (tick_100ms / 40) % 5 {
+                0 => AssistLevel::Eco,
+                1 => AssistLevel::Tour,
+                2 => AssistLevel::Sport,
+                3 => AssistLevel::Turbo,
+                _ => AssistLevel::Off,
+            };
+            s.light_on = ((tick_100ms / 25) % 2) == 0;
+
+            // Advance odometer and operation time in demo.
+            s.odometer_m = s.odometer_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
+            if tick_100ms % 10 == 0 {
+                s.op_time_s = s.op_time_s.wrapping_add(1);
+            }
+        }
+
+        Timer::after(Duration::from_millis(100)).await;
+    }
+}
