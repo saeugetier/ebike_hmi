@@ -5,9 +5,9 @@ Bosch Classic (Gen 1) Pedelec – Terminal Display
 Connects to the 125 kbaud CAN bus of a Bosch Classic motor system, parses all
 known periodic messages, and renders a live terminal UI using *curses*.
 
-Optionally simulates the original old-style Bosch Classic HMI without the
-handlebar display attached (--simulate-hmi).  The real Drive Unit must still be
-present; it keeps the battery alive and handles authentication.
+Optionally simulates the HMI control frame (--simulate-hmi). The real Drive Unit
+must still be present and remains responsible for battery keepalive and
+authentication.
 
 Usage examples
 --------------
@@ -17,10 +17,10 @@ python bosch_classic_display.py
 # Passive monitor on a USB CAN adapter (slcan / CANable)
 python bosch_classic_display.py --interface slcan --channel /dev/ttyUSB0
 
-# Old Classic HMI simulation – sends 0x40 every 100 ms after DU 0x20 startup
+# HMI simulation – sends 0x40 every 100 ms after DU 0x20 startup
 python bosch_classic_display.py --simulate-hmi
 
-# Use an explicitly captured old-HMI payload instead of the later assist table
+# Replay a captured three-byte 0x40 payload
 python bosch_classic_display.py --simulate-hmi --hmi-raw-payload "10 80 01"
 
 # Demo mode – no hardware required, cycles through synthetic data
@@ -29,7 +29,7 @@ python bosch_classic_display.py --demo
 Keyboard shortcuts (when UI is open)
 --------------------------------------
   Q / ESC      quit
-  ↑ / ↓        cycle assist level  (only in --simulate-hmi mode)
+    ↑ / ↓        cycle riding mode  (only in --simulate-hmi mode)
   L            toggle light        (only in --simulate-hmi mode)
 """
 
@@ -45,10 +45,12 @@ import time
 from typing import Any, Optional
 
 from protocol import (
-    ASSIST_ORDER,
+    RIDE_MODE_ORDER,
+    BATTERY_LAYOUT_COMMUNITY,
+    BATTERY_LAYOUT_FIRMWARE,
     BARS_MAX,
-    CLASSIC_2011_HMI_INTERVAL,
     DU_POWER_MAX,
+    FIRMWARE_HMI_INTERVAL,
     BoschClassicParser,
     BoschClassicState,
     HMISimulator,
@@ -65,26 +67,28 @@ def _fmt_time(seconds: int) -> str:
     return f"{h:04d}h {m:02d}m {s:02d}s"
 
 
-def _bar(filled: int, total: int, width: int = 20) -> str:
-    n = max(0, min(width, round(filled * width / max(1, total))))
-    return "[" + "█" * n + "░" * (width - n) + "]"
-
-
-def _soc_bar(bars: int) -> str:
+def _gauge_bar(bars: int) -> str:
     filled = max(0, min(BARS_MAX, bars))
     return "[" + "█" * filled + "░" * (BARS_MAX - filled) + "]"
+
+
+def _soc_col(soc: int) -> int:
+    if soc > 40:
+        return _col(1, bold=True)
+    if soc > 15:
+        return _col(2, bold=True)
+    return _col(3, bold=True)
 
 
 # ---------------------------------------------------------------------------
 # Curses UI
 # ---------------------------------------------------------------------------
 
-_ASSIST_COLORS = {
-    "OFF":   3,  # red
-    "ECO":   1,  # green
-    "TOUR":  1,  # green
-    "SPORT": 2,  # yellow
-    "TURBO": 3,  # red / max
+_RIDE_MODE_COLORS = {
+    "ECO": 1,
+    "SPORT": 2,
+    "SPEED": 3,
+    "TOUR": 1,
 }
 
 
@@ -107,14 +111,6 @@ def _col(pair: int, bold: bool = False) -> int:
     return attr
 
 
-def _soc_col(soc: int) -> int:
-    if soc > 40:
-        return _col(1, bold=True)
-    if soc > 15:
-        return _col(2, bold=True)
-    return _col(3, bold=True)
-
-
 def _handle_key(key: int, state: BoschClassicState, simulate_hmi: bool) -> bool:
     if key in (ord("q"), ord("Q"), 27):
         return False
@@ -123,13 +119,20 @@ def _handle_key(key: int, state: BoschClassicState, simulate_hmi: bool) -> bool:
         return True
 
     if key == curses.KEY_UP:
-        idx = ASSIST_ORDER.index(state.assist_level) if state.assist_level in ASSIST_ORDER else 0
-        state.assist_level = ASSIST_ORDER[min(idx + 1, len(ASSIST_ORDER) - 1)]
+        idx = RIDE_MODE_ORDER.index(state.ride_mode) if state.ride_mode in RIDE_MODE_ORDER else 0
+        state.ride_mode = RIDE_MODE_ORDER[min(idx + 1, len(RIDE_MODE_ORDER) - 1)]
     elif key == curses.KEY_DOWN:
-        idx = ASSIST_ORDER.index(state.assist_level) if state.assist_level in ASSIST_ORDER else 0
-        state.assist_level = ASSIST_ORDER[max(idx - 1, 0)]
+        idx = RIDE_MODE_ORDER.index(state.ride_mode) if state.ride_mode in RIDE_MODE_ORDER else 0
+        state.ride_mode = RIDE_MODE_ORDER[max(idx - 1, 0)]
+    if key in (curses.KEY_UP, curses.KEY_DOWN):
+        mode_id = RIDE_MODE_ORDER.index(state.ride_mode) + 1
+        state.hmi_control = (state.hmi_control & ~0x38) | (mode_id << 3)
     elif key in (ord("l"), ord("L")):
         state.light_on = not state.light_on
+        if state.light_on:
+            state.hmi_control |= 0x40
+        else:
+            state.hmi_control &= ~0x40
 
     return True
 
@@ -142,14 +145,20 @@ def _draw_header(stdscr: curses.window, width: int) -> None:
 def _draw_speed_control(stdscr: curses.window, row: int, state: BoschClassicState, simulate_hmi: bool) -> int:
     stdscr.addstr(row, 2, "Speed:", _col(5))
     spd_col = _col(1, bold=True) if state.speed_kmh > 0 else _col(5)
-    stdscr.addstr(row, 12, f"{state.speed_kmh:5.1f} km/h", spd_col)
+    speed = state.speed_kmh * (0.6214 if state.settings & 0x08 else 1.0)
+    speed_unit = "mph" if state.settings & 0x08 else "km/h"
+    stdscr.addstr(row, 12, f"{speed:5.1f} {speed_unit}", spd_col)
+    row += 1
+
+    stdscr.addstr(row, 2, "Mode:", _col(5))
+    mode_pair = _RIDE_MODE_COLORS.get(state.ride_mode, 5)
+    stdscr.addstr(row, 12, f"{state.ride_mode:<6}", _col(mode_pair, bold=True))
+    if simulate_hmi:
+        stdscr.addstr(row, 20, "  ↑/↓ to change", _col(5))
     row += 1
 
     stdscr.addstr(row, 2, "Assist:", _col(5))
-    a_pair = _ASSIST_COLORS.get(state.assist_level, 5)
-    stdscr.addstr(row, 12, f"{state.assist_level:<6}", _col(a_pair, bold=True))
-    if simulate_hmi:
-        stdscr.addstr(row, 20, "  ↑/↓ to change", _col(5))
+    stdscr.addstr(row, 12, f"{state.assist_level}", _col(5))
     row += 1
 
     stdscr.addstr(row, 2, "Light:", _col(5))
@@ -165,23 +174,29 @@ def _draw_battery(stdscr: curses.window, row: int, width: int, state: BoschClass
     stdscr.addstr(row, 14, "─" * max(0, width - 16), _col(4))
     row += 1
 
-    stdscr.addstr(row, 2, "SOC:", _col(5))
-    bar_blink = state.battery_bars == 0 and state.battery_soc < 10
-    bar_str = "·BLINK·" if bar_blink else _soc_bar(state.battery_bars)
-    stdscr.addstr(row, 12, f"{state.battery_soc:3d}%  {bar_str}", _soc_col(state.battery_soc))
-    row += 1
+    if state.battery_layout == BATTERY_LAYOUT_COMMUNITY:
+        bar_blink = state.battery_bars == 0 and state.battery_soc < 10
+        gauge = "·BLINK·" if bar_blink else _gauge_bar(state.battery_bars)
+        stdscr.addstr(row, 2, "SOC:", _col(5))
+        stdscr.addstr(row, 12, f"{state.battery_soc:3d}%  {gauge}", _soc_col(state.battery_soc))
+        row += 1
 
-    stdscr.addstr(row, 2, "Voltage:", _col(5))
-    stdscr.addstr(row, 12, f"{state.battery_voltage:3d} V", _col(5))
-    row += 1
+        stdscr.addstr(row, 2, "Voltage:", _col(5))
+        stdscr.addstr(row, 12, f"{state.battery_voltage:3d} V", _col(5))
+        row += 1
 
-    stdscr.addstr(row, 2, "Temp:", _col(5))
-    temp_col = _col(2, bold=True) if abs(state.battery_temp) > 40 else _col(5)
-    stdscr.addstr(row, 12, f"{state.battery_temp:+4d} °C", temp_col)
-    row += 1
+        temp_col = _col(2, bold=True) if abs(state.battery_temp) > 40 else _col(5)
+        stdscr.addstr(row, 2, "Temp:", _col(5))
+        stdscr.addstr(row, 12, f"{state.battery_temp:+4d} °C", temp_col)
+        row += 1
 
-    stdscr.addstr(row, 2, "Capacity:", _col(5))
-    stdscr.addstr(row, 12, f"{state.battery_capacity_ah:.1f} Ah", _col(5))
+        stdscr.addstr(row, 2, "Capacity:", _col(5))
+        stdscr.addstr(row, 12, f"{state.battery_capacity_ah:.1f} Ah", _col(5))
+    else:
+        gauge = "blank" if state.battery_bars > BARS_MAX else _gauge_bar(state.battery_bars)
+        stdscr.addstr(row, 2, "Bars:", _col(5))
+        value = state.battery_bars if state.battery_bars <= BARS_MAX else "--"
+        stdscr.addstr(row, 12, f"{gauge}  {value}", _col(5))
     return row + 2
 
 
@@ -191,20 +206,39 @@ def _draw_motor_trip(stdscr: curses.window, row: int, width: int, state: BoschCl
     row += 1
 
     stdscr.addstr(row, 2, "Range:", _col(5))
-    stdscr.addstr(row, 12, f"{state.range_km:3d} km", _soc_col(state.range_km))
+    if state.settings & 0x08:
+        stdscr.addstr(row, 12, f"{state.range_km * 0.6214:5.1f} mi", _col(5))
+    else:
+        stdscr.addstr(row, 12, f"{state.range_km:3d} km", _col(5))
     row += 1
 
     stdscr.addstr(row, 2, "Odometer:", _col(5))
-    stdscr.addstr(row, 12, f"{state.odometer_km:9.3f} km", _col(5))
+    if state.settings & 0x08:
+        stdscr.addstr(row, 12, f"{state.odometer_km * 0.6214:9.3f} mi", _col(5))
+    else:
+        stdscr.addstr(row, 12, f"{state.odometer_km:9.3f} km", _col(5))
     row += 1
 
-    stdscr.addstr(row, 2, "Power:", _col(5))
-    pbar = _bar(state.power_raw, DU_POWER_MAX, width=20)
-    pwr_col = _col(1, bold=True) if state.power_pct > 0 else _col(5)
-    stdscr.addstr(row, 12, f"{state.power_pct:3d}%  {pbar}", pwr_col)
+    stdscr.addstr(row, 2, "Trip:", _col(5))
+    trip = state.trip_m / 1000.0
+    if state.settings & 0x08:
+        stdscr.addstr(row, 12, f"{trip * 0.6214:.1f} mi", _col(5))
+    else:
+        stdscr.addstr(row, 12, f"{trip:.1f} km", _col(5))
     row += 1
 
-    stdscr.addstr(row, 2, "Op. Time:", _col(5))
+    stdscr.addstr(row, 2, "Avg/Max:", _col(5))
+    stat_speed = state.speed_stat_kmh * (0.6214 if state.settings & 0x08 else 1.0)
+    speed_unit = "mph" if state.settings & 0x08 else "km/h"
+    stdscr.addstr(row, 12, f"{stat_speed:.1f} {speed_unit}", _col(5))
+    row += 1
+
+    stdscr.addstr(row, 2, "Motor power:", _col(5))
+    power_col = _col(1, bold=True) if state.power_raw else _col(5)
+    stdscr.addstr(row, 16, f"{state.power_pct:3d}% ({state.power_raw:2d}/24)", power_col)
+    row += 1
+
+    stdscr.addstr(row, 2, "Op. time:", _col(5))
     stdscr.addstr(row, 12, _fmt_time(state.op_time_s), _col(5))
     return row + 2
 
@@ -223,7 +257,7 @@ def _draw_auth(stdscr: curses.window, row: int, width: int, state: BoschClassicS
         row += 1
 
     if state.last_response:
-        stdscr.addstr(row, 2, "Response: ", _col(5))
+        stdscr.addstr(row, 2, "Response:", _col(5))
         stdscr.addstr(row, 13, state.last_response.hex(" ").upper(), _col(5))
         row += 1
 
@@ -242,7 +276,7 @@ def _draw_status(stdscr: curses.window, row: int, height: int, state: BoschClass
 
     help_str = "Q/ESC quit"
     if simulate_hmi:
-        help_str += "  ·  ↑/↓ assist  ·  L light"
+        help_str += "  ·  ↑/↓ mode  ·  L light"
     stdscr.addstr(min(row + 1, height - 1), 2, help_str, _col(5))
 
 
@@ -301,14 +335,14 @@ def _run_demo(state: BoschClassicState, stop: threading.Event) -> None:
         state.battery_voltage = 36 + max(0, soc // 14)
         state.battery_temp = 22 + int(3 * math.sin(t * 0.1))
         state.battery_capacity_ah = 11.0
-        state.battery_running = True
-
         state.range_km = max(0, int(soc * 0.6))
-        state.power_raw = min(DU_POWER_MAX, int((state.speed_kmh / 25.0) * DU_POWER_MAX))
-        state.op_time_s = int(t) + 3600 * 2
-
-        if state.assist_level == "OFF":
-            state.assist_level = "TOUR"  # sensible default in demo
+        state.trip_m = int(t * state.speed_kmh / 3.6)
+        state.speed_stat_kmh = state.speed_kmh
+        state.power_raw = min(DU_POWER_MAX, int(state.speed_kmh * DU_POWER_MAX / 25.0))
+        state.op_time_s = int(t) + 7200
+        state.ride_mode = RIDE_MODE_ORDER[int(t / 10) % len(RIDE_MODE_ORDER)]
+        state.assist_level = int(t / 5) % 4
+        state.hmi_control = ((RIDE_MODE_ORDER.index(state.ride_mode) + 1) << 3) | state.assist_level
 
         stop.wait(0.05)
 
@@ -319,7 +353,7 @@ def _run_demo(state: BoschClassicState, stop: threading.Event) -> None:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Bosch Classic Gen1 Pedelec – CAN bus terminal display",
+        description="Monitor the analyzed Bosch display firmware CAN profile",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
@@ -339,23 +373,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="CAN bitrate in bps",
     )
     p.add_argument(
+        "--battery-layout",
+        choices=(BATTERY_LAYOUT_COMMUNITY, BATTERY_LAYOUT_FIRMWARE),
+        default=BATTERY_LAYOUT_FIRMWARE,
+        help="Battery frame layout: firmware (default) or community extended",
+    )
+    p.add_argument(
         "--simulate-hmi",
         action="store_true",
         help=(
-            f"Simulate the original Bosch Classic HMI: send 0x40 every "
-            f"{CLASSIC_2011_HMI_INTERVAL * 1000:.0f} ms after the DU startup "
-            "frame 0x20. The real Drive Unit (motor) must still be present "
-            "on the bus — it handles battery keepalive (0x23) and "
-            "authentication (0x29/0x35)."
+            f"Send the firmware-format 0x40 frame every "
+            f"{FIRMWARE_HMI_INTERVAL * 1000:.0f} ms after DU startup 0x20. "
+            "The real Drive Unit remains responsible for keepalive and auth."
         ),
     )
     p.add_argument(
         "--hmi-raw-payload",
         metavar="HEX",
         help=(
-            "Raw 3-byte payload for 0x40, e.g. '10 80 01'. Use this for an "
-            "old 2011 HMI frame captured from your bike when the exact assist "
-            "byte mapping differs from later Intuvia-era observations."
+            "Raw firmware-format 3-byte payload for 0x40, e.g. '10 80 01'."
         ),
     )
     p.add_argument(
@@ -466,7 +502,7 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    state = BoschClassicState()
+    state = BoschClassicState(battery_layout=args.battery_layout)
     stop_event = threading.Event()
     threads: list[threading.Thread] = []
     bus: Optional[Any] = None

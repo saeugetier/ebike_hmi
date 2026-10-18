@@ -6,10 +6,10 @@ description = "Bosch Classic Gen1 Pedelec – CAN display firmware for Waveshare
 
 # Embassy async runtime for RP2040
 [dependencies]
-embassy-rp       = { version = "0.2", features = ["defmt", "time-driver", "critical-section-impl"] }
-embassy-executor = { version = "0.5", features = ["task-arena-size-32768", "arch-cortex-m", "executor-thread", "defmt", "integrated-timers"] }
-embassy-time     = { version = "0.3", features = ["defmt", "defmt-timestamp-uptime"] }
-embassy-sync     = { version = "0.5", features = ["defmt"] }
+embassy-rp       = { version = "0.10", features = ["rp2040", "defmt", "time-driver", "critical-section-impl", "executor-thread"] }
+embassy-executor = { version = "0.10", features = ["executor-thread", "defmt"] }
+embassy-time     = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-sync     = { version = "0.8", features = ["defmt"] }
 
 # embedded-hal 1.0 traits + bus utilities
 embedded-hal      = "1.0"
@@ -28,9 +28,9 @@ embedded-graphics-framebuf = "0.5"
 heapless = "0.8"
 
 # Debug & panic via RTT/probe-rs
-defmt     = "0.3"
-defmt-rtt = "0.4"
-panic-probe = { version = "0.3", features = ["print-defmt"] }
+defmt     = "1.2"
+defmt-rtt = "1.3"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
 
 # Cortex-M runtime
 cortex-m    = { version = "0.7" }

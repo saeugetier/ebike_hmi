@@ -15,6 +15,8 @@ data on the board's built-in 240 × 240 round LCD.
 
 ### Wiring
 
+![RP2040 board pinout](assets/pinning.png)
+
 #### Built-in LCD (no extra wiring needed)
 | Signal | GPIO |
 |--------|------|

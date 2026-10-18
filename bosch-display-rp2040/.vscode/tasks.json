@@ -1,0 +1,33 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build firmware (debug)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build firmware (release)",
+      "type": "shell",
+      "command": "cargo",
+      "args": ["build", "--release"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash firmware (UF2)",
+      "type": "shell",
+      "command": "bash",
+      "args": [
+        "-lc",
+        "set -euo pipefail && cargo build --release && command -v elf2uf2-rs >/dev/null 2>&1 || cargo install elf2uf2-rs && elf2uf2-rs target/thumbv6m-none-eabi/release/bosch-display-rp2040 target/thumbv6m-none-eabi/release/bosch-display-rp2040.uf2 && cp target/thumbv6m-none-eabi/release/bosch-display-rp2040.uf2 /media/$USER/RPI-RP2/ && sync"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

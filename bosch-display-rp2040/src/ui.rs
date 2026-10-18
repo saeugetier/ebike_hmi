@@ -7,16 +7,13 @@
 //!
 //! ```text
 //!        ┌─────────────────────────────────────────────────┐
-//!   y 30 │              TURBO  [L]                         │
+//!   y 30 │              TOUR  [LIGHT]                      │
 //!        │                                                 │
-//!   y 80 │             25.1 km/h                           │  ← speed (large)
+//!   y 80 │             25.1 km/h                           │  ← speed
 //!        │                                                 │
-//!  y 110 │        ████████████░░░░░░░  85%                 │  ← battery bar + SOC
-//!  y 130 │             36V  +22°C                          │  ← voltage + temp
-//!        │                                                 │
-//!  y 155 │         ← 48 km     75% ⚡                      │  ← range + power
-//!  y 175 │         12 345.678 km                           │  ← odometer
-//!  y 200 │             02h 15m                             │  ← operating time
+//!  y 110 │                  4 / 5                          │  ← battery bars
+//!  y 155 │         ← 48 km        12.3 km                  │  ← range + trip
+//!  y 175 │         12 345 km       25.1 km/h               │  ← odo + speed stat
 //!        └─────────────────────────────────────────────────┘
 //! ```
 
@@ -34,12 +31,11 @@ use embedded_graphics::{
 };
 use heapless::String;
 
-use crate::protocol::{AssistLevel, BoschState, DU_POWER_MAX};
+use crate::protocol::{BoschState, RideMode, BARS_MAX};
 
 // ─── Colour palette ──────────────────────────────────────────────────────────
 
 const BLACK:      Rgb565 = Rgb565::BLACK;
-const WHITE:      Rgb565 = Rgb565::WHITE;
 const GREEN:      Rgb565 = Rgb565::new(0,  63,  0);
 const YELLOW:     Rgb565 = Rgb565::new(31, 63,  0);
 const RED:        Rgb565 = Rgb565::new(31, 0,   0);
@@ -98,6 +94,7 @@ where
     draw_header(display, state);
     draw_odo_time(display, state);
     draw_metrics(display, state);
+    draw_battery_details(display, state);
 }
 
 // ─── Section renderers ───────────────────────────────────────────────────────
@@ -144,10 +141,10 @@ fn draw_header<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschStat
 
     let ts_right = TextStyleBuilder::new().alignment(Alignment::Right).build();
 
-    let color = assist_color(state.assist_level);
+    let color = assist_color(state.ride_mode);
     let style = MonoTextStyle::new(&FONT_9X15_BOLD, color);
     let ts_center = TextStyleBuilder::new().alignment(Alignment::Center).build();
-    let label = state.assist_level.label();
+    let label = state.ride_mode.label();
     Text::with_text_style(label, Point::new(CX, 140), style, ts_center)
         .draw(display)
         .ok();
@@ -200,15 +197,22 @@ fn draw_speed<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschState
         Line::new(p0, p1).into_styled(arc_fg).draw(display).ok();
     }
 
+    let imperial = state.settings & 0x08 != 0;
     let speed_color = if state.speed_kmh > 0.0 { SOFT_WHITE } else { DARK_GRAY };
-    let speed_tenths = (state.speed_kmh * 10.0 + 0.5) as u16;
+    let metric_speed_tenths = (state.speed_kmh * 10.0 + 0.5) as u32;
+    let speed_tenths = if imperial {
+        (metric_speed_tenths * 6214 / 10_000) as u16
+    } else {
+        metric_speed_tenths as u16
+    };
     draw_big_speed_digits(display, speed_tenths.min(999), speed_color);
 
     draw_battery_speed_header(display, state);
 
     let style_small = MonoTextStyle::new(&FONT_6X13, LIGHT_BLUE);
     let ts_left = TextStyleBuilder::new().alignment(Alignment::Left).build();
-    Text::with_text_style("km/h", Point::new(182, 104), style_small, ts_left)
+    let speed_unit = if imperial { "mph" } else { "km/h" };
+    Text::with_text_style(speed_unit, Point::new(182, 104), style_small, ts_left)
         .draw(display)
         .ok();
 
@@ -227,8 +231,29 @@ fn draw_speed<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschState
 }
 
 fn draw_battery_speed_header<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschState) {
-    let soc = state.battery_soc;
-    let soc_col = soc_color(soc);
+    let (fill, bar_color, label) = match state.battery_layout {
+        crate::protocol::BatteryLayout::CommunityExtended => {
+            let soc = state.battery_soc.min(100);
+            ((soc as u32 * 30 / 100).max(1), soc_color(soc), format_soc(soc))
+        }
+        crate::protocol::BatteryLayout::FirmwareGauge => {
+            let bars = state.battery_bars.min(BARS_MAX);
+            let color = if bars <= 1 { RED } else if bars <= 3 { YELLOW } else { GREEN };
+            let fill = if state.battery_bars <= BARS_MAX {
+                (bars as u32 * 30) / BARS_MAX as u32
+            } else {
+                0
+            };
+            let label = if state.battery_bars <= BARS_MAX {
+                format_bars(state.battery_bars)
+            } else {
+                let mut label = String::new();
+                label.push_str("--").ok();
+                label
+            };
+            (fill, color, label)
+        }
+    };
 
     // Compact battery widget below the arc and above speed digits.
     let bx = 103;
@@ -245,30 +270,19 @@ fn draw_battery_speed_header<D: DrawTarget<Color = Rgb565>>(display: &mut D, sta
         .draw(display)
         .ok();
 
-    let fill = ((soc as u32 * (bw - 4)) / 100).max(1);
-    display
-        .fill_solid(
-            &Rectangle::new(Point::new(bx + 2, by + 2), Size::new(fill, bh - 4)),
-            soc_col,
-        )
-        .ok();
+    if fill > 0 {
+        display
+            .fill_solid(
+                &Rectangle::new(Point::new(bx + 2, by + 2), Size::new(fill, bh - 4)),
+                bar_color,
+            )
+            .ok();
+    }
 
-    let mut bat_s: String<12> = String::new();
-    write!(bat_s, "{:3}%", soc).ok();
     Text::new(
-        bat_s.as_str(),
+        label.as_str(),
         Point::new(64, 56),
-        MonoTextStyle::new(&FONT_9X15_BOLD, soc_col),
-    )
-    .draw(display)
-    .ok();
-
-    let mut t_s: String<8> = String::new();
-    write!(t_s, "{:+}C", state.battery_temp).ok();
-    Text::new(
-        t_s.as_str(),
-        Point::new(142, 56),
-        MonoTextStyle::new(&FONT_6X13, CYAN),
+        MonoTextStyle::new(&FONT_9X15_BOLD, bar_color),
     )
     .draw(display)
     .ok();
@@ -276,6 +290,41 @@ fn draw_battery_speed_header<D: DrawTarget<Color = Rgb565>>(display: &mut D, sta
     Text::new("BAT", Point::new(92, 42), MonoTextStyle::new(&FONT_6X13, DARK_GRAY))
         .draw(display)
         .ok();
+
+    if state.battery_layout == crate::protocol::BatteryLayout::CommunityExtended {
+        let mut temp_s: String<8> = String::new();
+        write!(temp_s, "{:+}C", state.battery_temp).ok();
+        Text::new(
+            temp_s.as_str(),
+            Point::new(142, 56),
+            MonoTextStyle::new(&FONT_6X13, CYAN),
+        )
+        .draw(display)
+        .ok();
+    }
+}
+
+fn draw_battery_details<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschState) {
+    if state.battery_layout != crate::protocol::BatteryLayout::CommunityExtended {
+        return;
+    }
+    clear_rect(display, 70, 199, 100, 14);
+    let mut details: String<16> = String::new();
+    write!(
+        details,
+        "{}V {:.1}Ah",
+        state.battery_voltage,
+        state.battery_capacity_dah as f32 / 10.0
+    )
+    .ok();
+    Text::with_text_style(
+        details.as_str(),
+        Point::new(CX, 211),
+        MonoTextStyle::new(&FONT_6X13, LIGHT_BLUE),
+        TextStyleBuilder::new().alignment(Alignment::Center).build(),
+    )
+    .draw(display)
+    .ok();
 }
 
 fn draw_big_speed_digits<D: DrawTarget<Color = Rgb565>>(display: &mut D, speed_tenths: u16, color: Rgb565) {
@@ -435,7 +484,11 @@ fn draw_metrics<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschSta
         .ok();
 
     let mut rng_s: String<12> = String::new();
-    write!(rng_s, "{:3} km", state.range_km).ok();
+    if state.settings & 0x08 != 0 {
+        write!(rng_s, "{:.1} mi", state.range_km as f32 * 0.6214).ok();
+    } else {
+        write!(rng_s, "{:3} km", state.range_km).ok();
+    }
     Text::new(
         rng_s.as_str(),
         Point::new(42, 188),
@@ -448,18 +501,27 @@ fn draw_metrics<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschSta
         .draw(display)
         .ok();
 
-    draw_power_bar(display, state.power_raw, Point::new(176, 165));
+    let mut power_s: String<10> = String::new();
+    write!(power_s, "{}%", state.power_pct()).ok();
+    Text::with_text_style(
+        power_s.as_str(),
+        Point::new(194, 188),
+        MonoTextStyle::new(&FONT_9X15_BOLD, SOFT_WHITE),
+        TextStyleBuilder::new().alignment(Alignment::Right).build(),
+    )
+    .draw(display)
+    .ok();
 }
 
 fn draw_odo_time<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschState) {
-    clear_rect(display, 40, 147, 160, 13);
-
-    let odo_km = state.odometer_km() as u32;
-    let h = state.op_time_s / 3600;
-    let m = (state.op_time_s % 3600) / 60;
+    clear_rect(display, 28, 147, 184, 13);
 
     let mut odo_s: String<16> = String::new();
-    write!(odo_s, "{} km", odo_km).ok();
+    if state.settings & 0x08 != 0 {
+        write!(odo_s, "{:.1} mi", state.odometer_km() * 0.6214).ok();
+    } else {
+        write!(odo_s, "{} km", state.odometer_km() as u32).ok();
+    }
     Text::with_text_style(
         odo_s.as_str(),
         Point::new(48, 147),
@@ -469,10 +531,16 @@ fn draw_odo_time<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschSt
     .draw(display)
     .ok();
 
-    let mut time_s: String<12> = String::new();
-    write!(time_s, "{:02}h{:02}m", h, m).ok();
+    let mut trip_s: String<16> = String::new();
+    let trip_value = if state.settings & 0x08 != 0 {
+        state.trip_km() * 0.6214
+    } else {
+        state.trip_km()
+    };
+    let trip_unit = if state.settings & 0x08 != 0 { "mi" } else { "km" };
+    write!(trip_s, "{:.1} {}", trip_value, trip_unit).ok();
     Text::with_text_style(
-        time_s.as_str(),
+        trip_s.as_str(),
         Point::new(192, 147),
         MonoTextStyle::new(&FONT_6X13, DARK_GRAY),
         TextStyleBuilder::new().alignment(Alignment::Right).build(),
@@ -481,89 +549,35 @@ fn draw_odo_time<D: DrawTarget<Color = Rgb565>>(display: &mut D, state: &BoschSt
     .ok();
 }
 
-fn draw_power_bar<D: DrawTarget<Color = Rgb565>>(display: &mut D, raw: u8, origin: Point) {
-    let bar_w: i32 = 16;
-    let bar_h: i32 = 24;
-
-    // Clean vertical track.
-    display
-        .fill_solid(
-            &Rectangle::new(origin, Size::new(bar_w as u32, bar_h as u32)),
-            BLACK,
-        )
-        .ok();
-
-    // Subtle fixed zones in the background for orientation.
-    let zone_h = bar_h / 3;
-    display
-        .fill_solid(
-            &Rectangle::new(Point::new(origin.x + 2, origin.y + 2 * zone_h), Size::new((bar_w - 4) as u32, (zone_h - 1) as u32)),
-            Rgb565::new(0, 14, 4),
-        )
-        .ok();
-    display
-        .fill_solid(
-            &Rectangle::new(Point::new(origin.x + 2, origin.y + zone_h), Size::new((bar_w - 4) as u32, (zone_h - 1) as u32)),
-            Rgb565::new(14, 10, 0),
-        )
-        .ok();
-    display
-        .fill_solid(
-            &Rectangle::new(Point::new(origin.x + 2, origin.y), Size::new((bar_w - 4) as u32, (zone_h - 1) as u32)),
-            Rgb565::new(14, 0, 0),
-        )
-        .ok();
-
-    let filled = (raw as i32 * bar_h) / DU_POWER_MAX as i32;
-    if filled > 0 {
-        let pwr_color = if raw > DU_POWER_MAX * 3 / 4 {
-            RED
-        } else if raw > DU_POWER_MAX / 2 {
-            YELLOW
-        } else {
-            GREEN
-        };
-        display
-            .fill_solid(
-                &Rectangle::new(
-                    Point::new(origin.x + 2, origin.y + bar_h - filled),
-                    Size::new((bar_w - 4) as u32, filled as u32),
-                ),
-                pwr_color,
-            )
-            .ok();
-    }
-
-    Rectangle::new(origin, Size::new(bar_w as u32, bar_h as u32))
-        .into_styled(PrimitiveStyle::with_stroke(SOFT_WHITE, 1))
-        .draw(display)
-        .ok();
-
-    // Simple small ticks.
-    for offset in [0, zone_h, 2 * zone_h, bar_h] {
-        let y = origin.y + offset;
-        Line::new(Point::new(origin.x - 3, y), Point::new(origin.x - 1, y))
-            .into_styled(PrimitiveStyle::with_stroke(WHITE, 1))
-            .draw(display)
-            .ok();
-    }
-}
-
 // ─── Colour helpers ──────────────────────────────────────────────────────────
 
-fn assist_color(level: AssistLevel) -> Rgb565 {
+fn assist_color(level: RideMode) -> Rgb565 {
     match level {
-        AssistLevel::Off          => RED,
-        AssistLevel::Eco          => GREEN,
-        AssistLevel::Tour         => GREEN,
-        AssistLevel::Sport        => YELLOW,
-        AssistLevel::Turbo        => RED,
-        AssistLevel::Unknown(_)   => DARK_GRAY,
+        RideMode::Eco | RideMode::Tour => GREEN,
+        RideMode::Sport => YELLOW,
+        RideMode::Speed => RED,
+        RideMode::Unknown(_) => DARK_GRAY,
     }
 }
 
 fn soc_color(soc: u8) -> Rgb565 {
-    if soc > 40 { GREEN }
-    else if soc > 15 { YELLOW }
-    else { RED }
+    if soc > 40 {
+        GREEN
+    } else if soc > 15 {
+        YELLOW
+    } else {
+        RED
+    }
+}
+
+fn format_soc(soc: u8) -> String<12> {
+    let mut label = String::new();
+    write!(label, "{}%", soc).ok();
+    label
+}
+
+fn format_bars(bars: u8) -> String<12> {
+    let mut label = String::new();
+    write!(label, "{} / 5", bars).ok();
+    label
 }

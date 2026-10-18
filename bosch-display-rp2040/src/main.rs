@@ -56,8 +56,8 @@ use embedded_graphics_framebuf::FrameBuf;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use {defmt_rtt as _, panic_probe as _};
 
-// embassy-usb-driver (transitive dep of embassy-rp) uses defmt 1.x which
-// requires _defmt_panic; panic-probe 0.3 doesn't provide it, so we do.
+// embassy-usb-driver (transitive dep of embassy-rp) uses defmt 1.x and expects
+// _defmt_panic; panic-probe does not provide that hook, so we define it here.
 #[no_mangle]
 unsafe extern "C" fn _defmt_panic() -> ! {
     core::panic!();
@@ -69,8 +69,7 @@ mod ui;
 
 use mcp2515::{Mcp2515, OscFreq};
 use protocol::{
-    build_hmi_payload, parse_frame, AssistLevel, BoschState, BARS_MAX, DU_POWER_MAX,
-    HMI_INTERVAL_MS,
+    build_hmi_payload, parse_frame, BoschState, BARS_MAX, DU_POWER_MAX, HMI_INTERVAL_MS,
 };
 
 // ─── Configuration ───────────────────────────────────────────────────────────
@@ -95,7 +94,10 @@ static mut FRAMEBUFFER: [Rgb565; 240 * 240] = [Rgb565::BLACK; 240 * 240];
 
 // ─── Embassy entry point ─────────────────────────────────────────────────────
 
-#[embassy_executor::main]
+#[embassy_executor::main(
+    executor = "embassy_rp::executor::Executor",
+    entry = "cortex_m_rt::entry"
+)]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
@@ -158,7 +160,7 @@ async fn main(spawner: Spawner) {
     let mut can = Mcp2515::new(can_spi, can_cs);
 
     // ── Spawn tasks ───────────────────────────────────────────────────────────
-    spawner.spawn(display_task(display)).unwrap();
+    spawner.spawn(display_task(display).unwrap());
 
     // Try to initialise MCP2515, but keep UI alive even if CAN hardware
     // is currently not connected.
@@ -184,7 +186,7 @@ async fn main(spawner: Spawner) {
             defmt::info!("LCD GC9A01A ready (240×240)");
 
             if DEMO_WHEN_NO_CAN {
-                spawner.spawn(demo_task()).unwrap();
+                spawner.spawn(demo_task().unwrap());
                 defmt::info!("Demo mode active (no CAN)");
             }
 
@@ -230,12 +232,12 @@ where
             hmi_tick = hmi_tick.wrapping_add(1);
             if hmi_tick >= HMI_INTERVAL_MS as u32 {
                 hmi_tick = 0;
-                let (du_init, assist, light) = {
+                let (du_init, control, settings) = {
                     let s = STATE.lock().await;
-                    (s.du_initialized, s.assist_level, s.light_on)
+                    (s.du_initialized, s.hmi_control, s.settings)
                 };
                 if du_init {
-                    let payload = build_hmi_payload(assist, light);
+                    let payload = build_hmi_payload(control, 0, settings);
                     if let Err(_) = can.transmit(protocol::CAN_ID_HMI_CONTROL, &payload) {
                         defmt::warn!("MCP2515 transmit error");
                     }
@@ -325,28 +327,23 @@ async fn demo_task() {
             } else {
                 45 + (phase as u8 - 50)
             };
-            s.battery_soc = soc;
             s.battery_bars = ((soc as u16 * BARS_MAX as u16 + 99) / 100) as u8;
-            s.battery_voltage = 32 + soc / 8;
-            s.battery_temp = 18 + ((tick_100ms / 20) % 12) as i8;
             s.range_km = 35 + (soc / 2);
-
+            s.trip_m = s.trip_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
+            s.speed_stat_tenths = speed_tenths as u16;
             s.power_raw = ((speed_tenths as u32 * DU_POWER_MAX as u32) / 350) as u8;
-
-            s.assist_level = match (tick_100ms / 40) % 5 {
-                0 => AssistLevel::Eco,
-                1 => AssistLevel::Tour,
-                2 => AssistLevel::Sport,
-                3 => AssistLevel::Turbo,
-                _ => AssistLevel::Off,
-            };
-            s.light_on = ((tick_100ms / 25) % 2) == 0;
-
-            // Advance odometer and operation time in demo.
-            s.odometer_m = s.odometer_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
             if tick_100ms % 10 == 0 {
                 s.op_time_s = s.op_time_s.wrapping_add(1);
             }
+            s.assist_level = ((tick_100ms / 40) % 4) as u8;
+            s.ride_mode = match (tick_100ms / 40) % 4 {
+                0 => protocol::RideMode::Eco,
+                1 => protocol::RideMode::Sport,
+                2 => protocol::RideMode::Speed,
+                _ => protocol::RideMode::Tour,
+            };
+            s.light_on = ((tick_100ms / 25) % 2) == 0;
+            s.odometer_m = s.odometer_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
         }
 
         Timer::after(Duration::from_millis(100)).await;
