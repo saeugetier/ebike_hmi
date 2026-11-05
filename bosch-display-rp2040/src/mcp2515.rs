@@ -41,6 +41,9 @@ const REG_CNF2: u8     = 0x29;
 const REG_CNF1: u8     = 0x2A;
 const REG_CANINTE: u8  = 0x2B;
 const REG_CANINTF: u8  = 0x2C;
+const REG_EFLG: u8     = 0x2D;
+const REG_TEC: u8      = 0x1C;
+const REG_REC: u8      = 0x1D;
 // TXB0
 const REG_TXB0CTRL: u8 = 0x30;
 const REG_TXB0SIDH: u8 = 0x31;
@@ -54,6 +57,8 @@ const REG_RXB1SIDH: u8 = 0x71;
 // CANCTRL mode bits [7:5]
 const MODE_NORMAL: u8 = 0x00;
 const MODE_CONFIG: u8 = 0x80;
+const TXREQ: u8 = 0x08; // TXBnCTRL bit 3
+const ABAT: u8 = 0x10;  // CANCTRL abort-all-transmissions bit
 
 // CANINTF flags
 const INTF_RX0IF: u8 = 0x01;
@@ -97,6 +102,7 @@ const CNF3_125K: u8 = 0x03;
 pub enum Mcp2515Error<E> {
     Spi(E),
     ModeTimeout,
+    TxBusy,
 }
 
 // ─── Driver ──────────────────────────────────────────────────────────────────
@@ -143,7 +149,8 @@ where
 
         // 4 – RX buffers: accept ALL messages (no filtering)
         //     RXBnCTRL bits[6:5] = 11 → receive any message
-        self.write_reg(REG_RXB0CTRL, 0x60)?;
+        //     BUKT (bit 2) on RXB0: roll over into RXB1 when RXB0 is full
+        self.write_reg(REG_RXB0CTRL, 0x64)?;
         self.write_reg(REG_RXB1CTRL, 0x60)?;
 
         // 5 – Enable RX interrupts (optional but useful for status checking)
@@ -191,6 +198,15 @@ where
     /// `id`   – 11-bit CAN ID  
     /// `data` – up to 8 bytes of payload
     pub fn transmit(&mut self, id: u32, data: &[u8]) -> Result<(), Mcp2515Error<SPI::Error>> {
+        // A previous frame still pending means nobody ACKed it (bus fault /
+        // wrong bitrate / missing DU).  Abort it so the new frame is loaded
+        // cleanly instead of corrupting a buffer that is being sent.
+        let ctrl = self.read_reg(REG_TXB0CTRL)?;
+        if ctrl & TXREQ != 0 {
+            self.bit_modify(REG_CANCTRL, ABAT, ABAT)?;
+            self.bit_modify(REG_CANCTRL, ABAT, 0)?;
+            return Err(Mcp2515Error::TxBusy);
+        }
         let dlc = data.len().min(8) as u8;
         let sidh = (id >> 3) as u8;
         let sidl = ((id & 0x07) as u8) << 5; // standard frame: IDE=0, SRR=0
@@ -217,6 +233,19 @@ where
         self.cs_high();
 
         Ok(())
+    }
+
+    /// Bus diagnostics: (TEC, REC, EFLG, TXB0CTRL).
+    pub fn diagnostics(&mut self) -> Result<(u8, u8, u8, u8), Mcp2515Error<SPI::Error>> {
+        let tec = self.read_reg(REG_TEC)?;
+        let rec = self.read_reg(REG_REC)?;
+        let eflg = self.read_reg(REG_EFLG)?;
+        let txb0 = self.read_reg(REG_TXB0CTRL)?;
+        // Clear RX overflow flags (RX0OVR/RX1OVR) so new overflows are visible.
+        if eflg & 0xC0 != 0 {
+            self.bit_modify(REG_EFLG, 0xC0, 0x00)?;
+        }
+        Ok((tec, rec, eflg, txb0))
     }
 
     // ── Low-level helpers ────────────────────────────────────────────────────

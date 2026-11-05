@@ -15,6 +15,12 @@
 //! | BL     | GP25 |
 //! | MISO   | GP28 (dummy – tied to GND or floating; LCD never reads back) |
 //!
+//! ## On-board buttons
+//! | Button | Signal | Notes |
+//! |--------|--------|-------|
+//! | BOOT   | GP15   | UF2 bootloader; not used as a UI input |
+//! | RESET  | RUN    | Dedicated RP2040 reset signal, not GP13 |
+//!
 //! ## External MCP2515 CAN controller – SPI0
 //! | Signal | GPIO | Notes |
 //! |--------|------|-------|
@@ -76,7 +82,7 @@ use protocol::{
 
 /// Set to `true` to act as an HMI replacement (sends 0x40 every 100 ms).
 /// The Drive Unit must still be present on the bus.
-const SIMULATE_HMI: bool = false;
+const SIMULATE_HMI: bool = true;
 
 /// Crystal frequency of your MCP2515 module.  Most cheap breakout boards use
 /// 8 MHz; some use 16 MHz – check the crystal marking.
@@ -206,30 +212,42 @@ where
     SPI: embedded_hal::spi::SpiBus<u8>,
     CS:  embedded_hal::digital::OutputPin,
 {
-    let mut hmi_tick: u32 = 0; // counts 1-ms iterations
+    let mut ticker = embassy_time::Ticker::every(Duration::from_millis(1));
+    let mut hmi_tick: u32 = 0;
+    let mut diag_tick: u32 = 0;
+    let mut since_0x21_ms: u32 = 0;
+    let mut tx_ok: u32 = 0;
+    let mut tx_fail: u32 = 0;
 
     loop {
-        // ── Receive ──────────────────────────────────────────────────────────
-        match can.receive() {
-            Ok(Some(frame)) => {
-                let mut state = STATE.lock().await;
-                parse_frame(&frame, &mut state);
-                defmt::trace!(
-                    "CAN rx  id=0x{:03X} dlc={} data={=[u8]:02X}",
-                    frame.id,
-                    frame.dlc,
-                    &frame.data[..frame.dlc as usize],
-                );
-            }
-            Ok(None) => {}
-            Err(_) => {
-                defmt::warn!("MCP2515 receive error");
+        // ── Receive: drain both RX buffers every ms ──────────────────────────
+        loop {
+            match can.receive() {
+                Ok(Some(frame)) => {
+                    if frame.id == protocol::CAN_ID_DU_SPEED as u32 {
+                        since_0x21_ms = 0;
+                    }
+                    let mut state = STATE.lock().await;
+                    parse_frame(&frame, &mut state);
+                    defmt::debug!(
+                        "CAN rx  id=0x{:03X} dlc={} data={=[u8]:02X}",
+                        frame.id,
+                        frame.dlc,
+                        &frame.data[..frame.dlc as usize],
+                    );
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    defmt::warn!("MCP2515 receive error");
+                    break;
+                }
             }
         }
+        since_0x21_ms = since_0x21_ms.saturating_add(1);
 
         // ── HMI simulation (optional) ─────────────────────────────────────
         if SIMULATE_HMI {
-            hmi_tick = hmi_tick.wrapping_add(1);
+            hmi_tick += 1;
             if hmi_tick >= HMI_INTERVAL_MS as u32 {
                 hmi_tick = 0;
                 let (du_init, control, settings) = {
@@ -238,14 +256,27 @@ where
                 };
                 if du_init {
                     let payload = build_hmi_payload(control, 0, settings);
-                    if let Err(_) = can.transmit(protocol::CAN_ID_HMI_CONTROL, &payload) {
-                        defmt::warn!("MCP2515 transmit error");
+                    match can.transmit(protocol::CAN_ID_HMI_CONTROL, &payload) {
+                        Ok(()) => tx_ok += 1,
+                        Err(_) => tx_fail += 1,
                     }
                 }
             }
         }
 
-        Timer::after(Duration::from_millis(1)).await;
+        // ── Diagnostics once per second ─────────────────────────────────────
+        diag_tick += 1;
+        if diag_tick >= 1000 {
+            diag_tick = 0;
+            if let Ok((tec, rec, eflg, txb0)) = can.diagnostics() {
+                defmt::info!(
+                    "CAN diag: tx_ok={} tx_fail={} TEC={} REC={} EFLG=0x{:02X} TXB0CTRL=0x{:02X} ms_since_0x21={}",
+                    tx_ok, tx_fail, tec, rec, eflg, txb0, since_0x21_ms
+                );
+            }
+        }
+
+        ticker.next().await;
     }
 }
 
@@ -272,8 +303,17 @@ async fn display_task(
     let fb_mem: &mut [Rgb565; 240 * 240] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUFFER) };
     let mut fb = FrameBuf::new(fb_mem, 240, 240);
 
-    ui::clear_screen(&mut fb);
-    let _ = display.fill_contiguous(&full_area, fb.data.iter().copied());
+    match ui::clear_screen(&mut fb) {
+        Ok(()) => {
+            if display
+                .fill_contiguous(&full_area, fb.data.iter().copied())
+                .is_err()
+            {
+                defmt::warn!("LCD update failed");
+            }
+        }
+        Err(_) => defmt::warn!("Framebuffer clear failed"),
+    }
 
     loop {
         let state = {
@@ -282,9 +322,14 @@ async fn display_task(
         };
 
         if last_state.as_ref() != Some(&state) {
-            ui::render(&mut fb, &state);
-            let _ = display.fill_contiguous(&full_area, fb.data.iter().copied());
-            last_state = Some(state);
+            match ui::render(&mut fb, &state) {
+                Ok(()) => match display.fill_contiguous(&full_area, fb.data.iter().copied()) {
+                    Ok(()) => last_state = Some(state),
+                    Err(_) => defmt::warn!("LCD update failed"),
+                },
+                Err(ui::UiError::Gui) => defmt::warn!("GUI widget creation failed"),
+                Err(ui::UiError::Draw(_)) => defmt::warn!("GUI rendering failed"),
+            }
         }
 
         // Refresh scan at 20 Hz; redraw still happens only on state changes.
