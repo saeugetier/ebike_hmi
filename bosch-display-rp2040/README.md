@@ -27,6 +27,15 @@ data on the board's built-in 240 × 240 round LCD.
 | RST    | GP12 |
 | Backlight | GP25 |
 
+#### On-board buttons (no extra wiring)
+| Button | Signal | Function |
+|--------|--------|----------|
+| BOOT   | GP15   | Hold while connecting USB to enter the UF2 bootloader. Not used as a UI input by this firmware. |
+| RESET  | RUN    | Resets the RP2040; this is the dedicated RUN/reset signal, not GP13. |
+
+To enter the bootloader while the board is already connected, hold **BOOT**,
+press and release **RESET**, then release **BOOT**.
+
 #### External MCP2515 CAN controller
 | MCP2515 | GPIO | Notes |
 |---------|------|-------|
@@ -97,7 +106,7 @@ src/
   main.rs       – Embassy entry point, peripheral init, task spawning
   protocol.rs   – CAN message IDs, parser, shared state (BoschState)
   mcp2515.rs    – Blocking SPI driver for the MCP2515 CAN controller
-  ui.rs         – embedded-graphics rendering for the round LCD
+  ui.rs         – embedded-gui dashboard for the round LCD
 ```
 
 ## Dependencies
@@ -105,4 +114,5 @@ src/
 - [Embassy](https://embassy.dev) – async embedded runtime for RP2040  
 - [mipidsi](https://docs.rs/mipidsi) – display driver (GC9A01A)  
 - [embedded-graphics](https://docs.rs/embedded-graphics) – 2-D drawing  
+- [embedded-gui](https://github.com/leftger/embedded-gui) – no_std dashboard widgets and rendering
 - [embedded-hal-bus](https://docs.rs/embedded-hal-bus) – SPI bus sharing  
