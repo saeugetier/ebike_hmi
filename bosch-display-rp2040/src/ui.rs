@@ -6,15 +6,13 @@ use embedded_graphics::{
     draw_target::DrawTarget,
     pixelcolor::{Rgb565, RgbColor},
     prelude::{Point, Size},
-    primitives::Rectangle,
+    primitives::{Circle, Line, Primitive, PrimitiveStyle, Rectangle},
+    Drawable,
 };
-use embedded_gui::{
-    font::FontId,
-    geometry::{EdgeInsets, Rect},
-    style::{Border, Style},
-    GuiContext, GuiError,
-};
+use embedded_gui::{font::FontId, geometry::Rect, style::Style, GuiContext, GuiError};
 use heapless::String;
+#[cfg(all(not(test), any(target_arch = "arm", not(feature = "simulator"))))]
+use micromath::F32Ext;
 
 use crate::protocol::{BatteryLayout, BoschState, RideMode, BARS_MAX};
 
@@ -25,13 +23,25 @@ const RED: Rgb565 = Rgb565::new(31, 0, 0);
 const CYAN: Rgb565 = Rgb565::new(0, 63, 31);
 const DARK_GRAY: Rgb565 = Rgb565::new(8, 16, 8);
 const LIGHT_BLUE: Rgb565 = Rgb565::new(10, 30, 31);
-const PANEL_BLUE: Rgb565 = Rgb565::new(1, 8, 10);
-const PANEL_EDGE: Rgb565 = Rgb565::new(4, 18, 20);
-const SOFT_WHITE: Rgb565 = Rgb565::new(24, 28, 28);
+const SOFT_WHITE: Rgb565 = Rgb565::WHITE;
+const DIVIDER: Rgb565 = Rgb565::new(4, 12, 15);
 
 const DISPLAY_WIDTH: u32 = 240;
 const DISPLAY_HEIGHT: u32 = 240;
 const CENTER_X: i32 = 120;
+const DIAL_CENTER: Point = Point::new(120, 120);
+const DIAL_RADIUS: u32 = 110;
+const PROGRESS_RADIUS: u32 = 92;
+const NEEDLE_PIVOT: Point = DIAL_CENTER;
+const NEEDLE_LENGTH: f32 = 94.0;
+const SPEED_READOUT_CENTER_Y: i32 = 78;
+const MODE_CENTERS: [i32; 4] = [40, 82, 158, 200];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DistanceMode {
+    Trip,
+    Total,
+}
 
 pub enum UiError<E> {
     Gui,
@@ -59,169 +69,325 @@ pub fn render<D>(display: &mut D, state: &BoschState) -> Result<(), UiError<D::E
 where
     D: DrawTarget<Color = Rgb565>,
 {
+    render_with_distance_mode(display, state, DistanceMode::Trip)
+}
+
+pub fn render_with_distance_mode<D>(
+    display: &mut D,
+    state: &BoschState,
+    distance_mode: DistanceMode,
+) -> Result<(), UiError<D::Error>>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
     clear_screen(display).map_err(UiError::Draw)?;
 
     let imperial = state.settings & 0x08 != 0;
     let speed_tenths = speed_tenths(state.speed_kmh, imperial);
     let speed = format_speed(speed_tenths);
     let speed_unit = if imperial { "mph" } else { "km/h" };
-    let (battery_level, battery_label, battery_color) = battery_display(state);
-    let range = format_range(state, imperial);
-    let power = format_power(state);
-    let odometer = format_odometer(state, imperial);
-    let trip = format_trip(state, imperial);
-    let battery_details = if state.battery_layout == BatteryLayout::CommunityExtended {
-        Some(format_battery_details(state))
-    } else {
-        None
-    };
+    let (battery_level, _, battery_color) = battery_display(state);
+    let active_mode = active_mode_index(state);
+    let trip_value = format_distance_value(state.trip_km(), imperial);
+    let average_speed_value = format_speed_value(state.speed_stat_kmh(), imperial);
+    let total_distance = format_odometer_value(state, imperial);
+    let distance_unit = if imperial { "mi" } else { "km" };
 
-    let mut gui = GuiContext::<24, 4, 8>::new(Rect::new(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT));
+    let mut gui = GuiContext::<40, 4, 32>::new(Rect::new(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT));
 
-    let arc_color = if state.speed_kmh > 35.0 {
-        RED
-    } else if state.speed_kmh > 22.0 {
-        YELLOW
-    } else {
-        CYAN
-    };
-    gui.add_gauge_needle(
-        Rect::new(20, 8, 200, 200),
-        state.speed_kmh,
-        0.0,
-        50.0,
-        180,
-        360,
-        Style::label().with_accent(arc_color),
-    )?;
-
-    add_label(
-        &mut gui,
-        44,
-        35,
-        "CAN",
-        can_color(state.can_available),
-        FontId::Tiny3x5,
-    )?;
-    add_centered_label(
-        &mut gui,
-        state.ride_mode.label(),
-        22,
-        assist_color(state.ride_mode),
-        FontId::Medium4x7,
-    )?;
-    add_label(
-        &mut gui,
-        168,
-        35,
-        "LIGHT",
-        if state.light_on { YELLOW } else { DARK_GRAY },
-        FontId::Tiny3x5,
-    )?;
-
+    let speed_font = FontId::Vector(3);
     add_centered_label(
         &mut gui,
         speed.as_str(),
-        66,
-        speed_color(state),
-        FontId::Vector(3),
+        SPEED_READOUT_CENTER_Y - speed_font.line_height() as i32 / 2,
+        SOFT_WHITE,
+        speed_font,
     )?;
     add_centered_label(&mut gui, speed_unit, 105, LIGHT_BLUE, FontId::Medium4x7)?;
 
-    add_label(&mut gui, 39, 121, "BAT", LIGHT_BLUE, FontId::Tiny3x5)?;
-    gui.add_progress_bar(
-        Rect::new(76, 120, 88, 9),
-        battery_level,
-        Style::progress()
-            .with_bg(PANEL_BLUE)
-            .with_gradient(None)
-            .with_foreground(battery_color)
-            .with_accent(battery_color)
-            .with_border(Border::one(PANEL_EDGE))
-            .with_corner_radius(2)
-            .with_padding(EdgeInsets::all(1)),
-    )?;
-    add_label(
-        &mut gui,
-        171,
-        121,
-        battery_label.as_str(),
-        battery_color,
-        FontId::Tiny3x5,
-    )?;
-
-    add_card(&mut gui, Rect::new(28, 141, 88, 35))?;
-    add_card(&mut gui, Rect::new(124, 141, 88, 35))?;
-    add_card(&mut gui, Rect::new(28, 184, 88, 38))?;
-    add_card(&mut gui, Rect::new(124, 184, 88, 38))?;
-
-    add_label(&mut gui, 36, 147, "RANGE", LIGHT_BLUE, FontId::Tiny3x5)?;
-    add_label(
-        &mut gui,
-        36,
-        159,
-        range.as_str(),
-        SOFT_WHITE,
-        FontId::Vector(1),
-    )?;
-
-    add_label(&mut gui, 132, 147, "POWER", LIGHT_BLUE, FontId::Tiny3x5)?;
-    add_label(
-        &mut gui,
-        132,
-        159,
-        power.as_str(),
-        SOFT_WHITE,
-        FontId::Vector(1),
-    )?;
-
-    add_label(&mut gui, 36, 190, "ODO", LIGHT_BLUE, FontId::Tiny3x5)?;
-    add_label(
-        &mut gui,
-        36,
-        202,
-        odometer.as_str(),
-        SOFT_WHITE,
-        FontId::Medium4x7,
-    )?;
-
-    add_label(&mut gui, 132, 190, "TRIP", LIGHT_BLUE, FontId::Tiny3x5)?;
-    add_label(
-        &mut gui,
-        132,
-        202,
-        trip.as_str(),
-        SOFT_WHITE,
-        FontId::Medium4x7,
-    )?;
-
-    if let Some(battery_details) = battery_details.as_ref() {
-        add_centered_label(
+    let tick_labels = if imperial {
+        ["0", "6", "12", "19", "25", "31"]
+    } else {
+        ["0", "10", "20", "30", "40", "50"]
+    };
+    for (tick, label) in tick_labels.iter().enumerate() {
+        let kmh = tick * 10;
+        let angle = 180.0 + kmh as f32 / 50.0 * 180.0;
+        let point = polar(DIAL_CENTER, 83, angle);
+        add_centered_label_at(
             &mut gui,
-            battery_details.as_str(),
-            228,
-            LIGHT_BLUE,
-            FontId::Tiny3x5,
+            point.x,
+            point.y - FontId::Medium4x7.line_height() as i32 / 2,
+            label,
+            SOFT_WHITE,
+            FontId::Medium4x7,
         )?;
     }
 
-    gui.render(display).map_err(UiError::Draw)
+    match distance_mode {
+        DistanceMode::Trip => {
+            add_label(&mut gui, 23, 140, "TRIP", LIGHT_BLUE, FontId::Medium4x7)?;
+            add_label(
+                &mut gui,
+                23,
+                149,
+                trip_value.as_str(),
+                SOFT_WHITE,
+                FontId::Vector(2),
+            )?;
+            add_label(
+                &mut gui,
+                88,
+                163,
+                distance_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+            add_label(&mut gui, 128, 140, "Ø SPEED", LIGHT_BLUE, FontId::Medium4x7)?;
+            add_label(
+                &mut gui,
+                128,
+                149,
+                average_speed_value.as_str(),
+                SOFT_WHITE,
+                FontId::Vector(2),
+            )?;
+            add_label(
+                &mut gui,
+                193,
+                163,
+                speed_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+        }
+        DistanceMode::Total => {
+            add_centered_label(&mut gui, "TOTAL", 140, LIGHT_BLUE, FontId::Medium4x7)?;
+            let number_width = total_distance.len() as i32 * FontId::Vector(2).advance() as i32;
+            let unit_width = distance_unit.len() as i32 * FontId::Medium4x7.advance() as i32;
+            let total_width = number_width + 4 + unit_width;
+            let start_x = CENTER_X - total_width / 2;
+            add_label(
+                &mut gui,
+                start_x,
+                149,
+                total_distance.as_str(),
+                SOFT_WHITE,
+                FontId::Vector(2),
+            )?;
+            add_label(
+                &mut gui,
+                start_x + number_width + 4,
+                163,
+                distance_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+        }
+    }
+
+    add_centered_label(&mut gui, "E-ASSIST", 176, LIGHT_BLUE, FontId::Tiny3x5)?;
+    let mode_names = ["ECO", "SPORT", "SPEED", "TOUR"];
+    let level_labels = ["0", "1", "2", "3"];
+    for index in 0..mode_names.len() {
+        let active = active_mode == Some(index);
+        let mode_color = if active { CYAN } else { DARK_GRAY };
+        add_centered_label_at(
+            &mut gui,
+            MODE_CENTERS[index],
+            184,
+            mode_names[index],
+            mode_color,
+            FontId::Medium4x7,
+        )?;
+    }
+    add_centered_label_at(
+        &mut gui,
+        CENTER_X,
+        183,
+        level_labels[state.assist_level.min(3) as usize],
+        SOFT_WHITE,
+        FontId::Vector(1),
+    )?;
+    gui.render(display).map_err(UiError::Draw)?;
+    draw_dashboard_art(
+        display,
+        state.speed_kmh,
+        active_mode,
+        battery_level,
+        battery_color,
+    )
+    .map_err(UiError::Draw)
 }
 
-fn add_card<const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
-    gui: &mut GuiContext<'_, NODES, EVENTS, DIRTY>,
-    rect: Rect,
-) -> Result<(), GuiError> {
-    gui.add_panel(
-        rect,
-        Style::panel()
-            .with_bg(PANEL_BLUE)
-            .with_gradient(None)
-            .with_border(Border::one(PANEL_EDGE))
-            .with_corner_radius(5)
-            .with_shadow(None)
-            .with_padding(EdgeInsets::all(4)),
+fn draw_dashboard_art<D>(
+    display: &mut D,
+    speed_kmh: f32,
+    active_mode: Option<usize>,
+    battery_level: f32,
+    battery_color: Rgb565,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    draw_gradient_arc(display, speed_kmh)?;
+
+    for tick in 0..=25 {
+        let kmh = tick * 2;
+        let major = kmh % 10 == 0;
+        let angle = 180.0 + kmh as f32 / 50.0 * 180.0;
+        let outer = polar(DIAL_CENTER, DIAL_RADIUS, angle);
+        let inner = polar(DIAL_CENTER, DIAL_RADIUS - if major { 9 } else { 4 }, angle);
+        draw_line(
+            display,
+            inner,
+            outer,
+            if major { SOFT_WHITE } else { LIGHT_BLUE },
+            if major { 2 } else { 1 },
+        )?;
+    }
+
+    let needle_target = needle_tip(speed_kmh);
+    draw_line(display, NEEDLE_PIVOT, needle_target, SOFT_WHITE, 3)?;
+    Circle::new(Point::new(NEEDLE_PIVOT.x - 4, NEEDLE_PIVOT.y - 4), 8)
+        .into_styled(PrimitiveStyle::with_fill(CYAN))
+        .draw(display)?;
+    Circle::new(Point::new(NEEDLE_PIVOT.x - 2, NEEDLE_PIVOT.y - 2), 4)
+        .into_styled(PrimitiveStyle::with_fill(SOFT_WHITE))
+        .draw(display)?;
+
+    draw_line(
+        display,
+        Point::new(16, 137),
+        Point::new(224, 137),
+        DIVIDER,
+        1,
     )?;
+    draw_line(
+        display,
+        Point::new(120, 140),
+        Point::new(120, 172),
+        DIVIDER,
+        1,
+    )?;
+    draw_line(
+        display,
+        Point::new(16, 175),
+        Point::new(224, 175),
+        DIVIDER,
+        1,
+    )?;
+    draw_line(
+        display,
+        Point::new(30, 197),
+        Point::new(210, 197),
+        DIVIDER,
+        1,
+    )?;
+
+    if let Some(active_mode) = active_mode {
+        let mode_center = MODE_CENTERS[active_mode];
+        draw_line(
+            display,
+            Point::new(mode_center - 10, 195),
+            Point::new(mode_center + 10, 195),
+            CYAN,
+            2,
+        )?;
+    }
+
+    draw_battery(display, battery_level, battery_color)
+}
+
+fn draw_gradient_arc<D>(display: &mut D, speed_kmh: f32) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    const SEGMENTS: i32 = 48;
+
+    for segment in 0..SEGMENTS {
+        let start = 180.0 + segment as f32 / SEGMENTS as f32 * 180.0;
+        let end = 180.0 + (segment + 1) as f32 / SEGMENTS as f32 * 180.0;
+        draw_line(
+            display,
+            polar(DIAL_CENTER, PROGRESS_RADIUS, start),
+            polar(DIAL_CENTER, PROGRESS_RADIUS, end),
+            DARK_GRAY,
+            3,
+        )?;
+    }
+
+    let progress = (speed_kmh.clamp(0.0, 50.0) / 50.0) * SEGMENTS as f32;
+    for segment in 0..(progress.ceil() as i32) {
+        let start = 180.0 + segment as f32 / SEGMENTS as f32 * 180.0;
+        let end_fraction = ((segment + 1) as f32 / SEGMENTS as f32).min(progress / SEGMENTS as f32);
+        let end = 180.0 + end_fraction * 180.0;
+        draw_line(
+            display,
+            polar(DIAL_CENTER, PROGRESS_RADIUS, start),
+            polar(DIAL_CENTER, PROGRESS_RADIUS, end),
+            speed_arc_color((segment as f32 + 0.5) / SEGMENTS as f32),
+            3,
+        )?;
+    }
+    Ok(())
+}
+
+fn speed_arc_color(position: f32) -> Rgb565 {
+    let position = position.clamp(0.0, 1.0);
+    Rgb565::new((position * 31.0) as u8, ((1.0 - position) * 63.0) as u8, 0)
+}
+
+fn needle_tip(speed_kmh: f32) -> Point {
+    let angle =
+        (180.0 + speed_kmh.clamp(0.0, 50.0) / 50.0 * 180.0) * (core::f32::consts::PI / 180.0);
+    Point::new(
+        NEEDLE_PIVOT.x + (NEEDLE_LENGTH * angle.cos()) as i32,
+        NEEDLE_PIVOT.y + (NEEDLE_LENGTH * angle.sin()) as i32,
+    )
+}
+
+fn polar(center: Point, radius: u32, angle_degrees: f32) -> Point {
+    let radians = angle_degrees * (core::f32::consts::PI / 180.0);
+    Point::new(
+        center.x + (radius as f32 * radians.cos()) as i32,
+        center.y + (radius as f32 * radians.sin()) as i32,
+    )
+}
+
+fn draw_line<D>(
+    display: &mut D,
+    start: Point,
+    end: Point,
+    color: Rgb565,
+    width: u32,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    Line::new(start, end)
+        .into_styled(PrimitiveStyle::with_stroke(color, width))
+        .draw(display)
+}
+
+fn draw_battery<D>(display: &mut D, level: f32, color: Rgb565) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    Rectangle::new(Point::new(79, 205), Size::new(77, 15))
+        .into_styled(PrimitiveStyle::with_stroke(SOFT_WHITE, 2))
+        .draw(display)?;
+    Rectangle::new(Point::new(156, 209), Size::new(5, 7))
+        .into_styled(PrimitiveStyle::with_fill(SOFT_WHITE))
+        .draw(display)?;
+
+    let filled = (level.clamp(0.0, 1.0) * 5.0 + 0.5) as u8;
+    for index in 0..5 {
+        let cell_color = if index < filled { color } else { DARK_GRAY };
+        Rectangle::new(Point::new(84 + index as i32 * 14, 208), Size::new(10, 9))
+            .into_styled(PrimitiveStyle::with_fill(cell_color))
+            .draw(display)?;
+    }
     Ok(())
 }
 
@@ -232,8 +398,19 @@ fn add_centered_label<'a, const NODES: usize, const EVENTS: usize, const DIRTY: 
     color: Rgb565,
     font: FontId,
 ) -> Result<(), GuiError> {
+    add_centered_label_at(gui, CENTER_X, y, text, color, font)
+}
+
+fn add_centered_label_at<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
+    gui: &mut GuiContext<'a, NODES, EVENTS, DIRTY>,
+    center_x: i32,
+    y: i32,
+    text: &'a str,
+    color: Rgb565,
+    font: FontId,
+) -> Result<(), GuiError> {
     let width = text.len() as u32 * font.advance();
-    add_label(gui, CENTER_X - width as i32 / 2, y, text, color, font)
+    add_label(gui, center_x - width as i32 / 2, y, text, color, font)
 }
 
 fn add_label<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
@@ -272,22 +449,59 @@ fn format_speed(speed_tenths: u16) -> String<8> {
     value
 }
 
-fn format_range(state: &BoschState, imperial: bool) -> String<16> {
+#[cfg(test)]
+fn format_speed_with_unit(speed_kmh: f32, imperial: bool) -> String<16> {
+    let mut value = String::new();
+    let speed = format_speed_value(speed_kmh, imperial);
+    write!(
+        value,
+        "{} {}",
+        speed.as_str(),
+        if imperial { "mph" } else { "km/h" }
+    )
+    .ok();
+    value
+}
+
+fn format_speed_value(speed_kmh: f32, imperial: bool) -> String<8> {
+    format_speed(speed_tenths(speed_kmh, imperial))
+}
+
+fn format_distance_value(distance_km: f32, imperial: bool) -> String<8> {
+    let mut value = String::new();
+    let distance = if imperial {
+        distance_km * 0.6214
+    } else {
+        distance_km
+    };
+    write!(value, "{:.1}", distance).ok();
+    value
+}
+
+fn active_mode_index(state: &BoschState) -> Option<usize> {
+    if state.assist_level == 0 {
+        return None;
+    }
+    match state.ride_mode {
+        RideMode::Eco => Some(0),
+        RideMode::Sport => Some(1),
+        RideMode::Speed => Some(2),
+        RideMode::Tour => Some(3),
+        RideMode::Unknown(_) => None,
+    }
+}
+
+fn format_odometer_value(state: &BoschState, imperial: bool) -> String<12> {
     let mut value = String::new();
     if imperial {
-        write!(value, "{:.1} mi", state.range_km as f32 * 0.6214).ok();
+        write!(value, "{:.1}", state.odometer_km() * 0.6214).ok();
     } else {
-        write!(value, "{} km", state.range_km).ok();
+        write!(value, "{}", state.odometer_km() as u32).ok();
     }
     value
 }
 
-fn format_power(state: &BoschState) -> String<8> {
-    let mut value = String::new();
-    write!(value, "{}%", state.power_pct()).ok();
-    value
-}
-
+#[cfg(test)]
 fn format_odometer(state: &BoschState, imperial: bool) -> String<16> {
     let mut value = String::new();
     if imperial {
@@ -298,6 +512,7 @@ fn format_odometer(state: &BoschState, imperial: bool) -> String<16> {
     value
 }
 
+#[cfg(test)]
 fn format_trip(state: &BoschState, imperial: bool) -> String<16> {
     let mut value = String::new();
     if imperial {
@@ -305,19 +520,6 @@ fn format_trip(state: &BoschState, imperial: bool) -> String<16> {
     } else {
         write!(value, "{:.1} km", state.trip_km()).ok();
     }
-    value
-}
-
-fn format_battery_details(state: &BoschState) -> String<24> {
-    let mut value = String::new();
-    write!(
-        value,
-        "{}V {:.1}Ah {:+}C",
-        state.battery_voltage,
-        state.battery_capacity_dah as f32 / 10.0,
-        state.battery_temp
-    )
-    .ok();
     value
 }
 
@@ -329,9 +531,10 @@ fn battery_display(state: &BoschState) -> (f32, String<12>, Rgb565) {
         }
         BatteryLayout::FirmwareGauge if state.battery_bars <= BARS_MAX => {
             let bars = state.battery_bars;
+            let percent = bars * (100 / BARS_MAX);
             (
                 bars as f32 / BARS_MAX as f32,
-                format_bars(bars),
+                format_soc(percent),
                 bars_color(bars),
             )
         }
@@ -345,41 +548,10 @@ fn format_soc(soc: u8) -> String<12> {
     label
 }
 
-fn format_bars(bars: u8) -> String<12> {
-    let mut label = String::new();
-    write!(label, "{}/5", bars).ok();
-    label
-}
-
 fn format_unknown_battery() -> String<12> {
     let mut label = String::new();
     label.push_str("--").ok();
     label
-}
-
-fn speed_color(state: &BoschState) -> Rgb565 {
-    if state.speed_kmh > 0.0 {
-        SOFT_WHITE
-    } else {
-        DARK_GRAY
-    }
-}
-
-fn can_color(available: bool) -> Rgb565 {
-    if available {
-        GREEN
-    } else {
-        RED
-    }
-}
-
-fn assist_color(mode: RideMode) -> Rgb565 {
-    match mode {
-        RideMode::Eco | RideMode::Tour => GREEN,
-        RideMode::Sport => YELLOW,
-        RideMode::Speed => RED,
-        RideMode::Unknown(_) => DARK_GRAY,
-    }
 }
 
 fn bars_color(bars: u8) -> Rgb565 {
@@ -416,15 +588,45 @@ mod tests {
     }
 
     #[test]
+    fn needle_length_stays_constant_from_its_pivot() {
+        for speed in [0.0, 10.0, 25.0, 40.0, 50.0] {
+            let tip = needle_tip(speed);
+            let dx = (tip.x - NEEDLE_PIVOT.x) as f32;
+            let dy = (tip.y - NEEDLE_PIVOT.y) as f32;
+            let squared_length = dx * dx + dy * dy;
+            let expected = NEEDLE_LENGTH * NEEDLE_LENGTH;
+            assert!((squared_length - expected).abs() < 100.0);
+        }
+    }
+
+    #[test]
+    fn speed_arc_runs_from_green_to_red() {
+        assert_eq!(speed_arc_color(0.0), GREEN);
+        assert_eq!(speed_arc_color(1.0), RED);
+    }
+
+    #[test]
+    fn dial_top_and_side_margins_match() {
+        let top_margin = DIAL_CENTER.y - DIAL_RADIUS as i32;
+        let left_margin = DIAL_CENTER.x - DIAL_RADIUS as i32;
+        let right_margin = DISPLAY_WIDTH as i32 - DIAL_CENTER.x - DIAL_RADIUS as i32;
+
+        assert_eq!(top_margin, 10);
+        assert_eq!(left_margin, top_margin);
+        assert_eq!(right_margin, top_margin);
+    }
+
+    #[test]
     fn formats_speed_and_distances_in_both_unit_systems() {
         let mut state = BoschState::new();
-        state.range_km = 50;
         state.odometer_m = 123_456;
         state.trip_m = 12_340;
 
         assert_eq!(format_speed(251).as_str(), "25.1");
-        assert_eq!(format_range(&state, false).as_str(), "50 km");
-        assert_eq!(format_range(&state, true).as_str(), "31.1 mi");
+        assert_eq!(format_speed_with_unit(21.6, false).as_str(), "21.6 km/h");
+        assert_eq!(format_speed_with_unit(21.6, true).as_str(), "13.4 mph");
+        assert_eq!(format_odometer_value(&state, false).as_str(), "123");
+        assert_eq!(format_odometer_value(&state, true).as_str(), "76.7");
         assert_eq!(format_odometer(&state, false).as_str(), "123 km");
         assert_eq!(format_odometer(&state, true).as_str(), "76.7 mi");
         assert_eq!(format_trip(&state, false).as_str(), "12.3 km");
@@ -437,7 +639,7 @@ mod tests {
         state.battery_bars = 4;
         let (level, label, color) = battery_display(&state);
         assert_eq!(level, 0.8);
-        assert_eq!(label.as_str(), "4/5");
+        assert_eq!(label.as_str(), "80%");
         assert_eq!(color, GREEN);
 
         state.battery_bars = BARS_MAX + 1;
@@ -455,14 +657,20 @@ mod tests {
     }
 
     #[test]
-    fn formats_power_and_battery_details() {
+    fn selects_off_and_the_active_assist_mode() {
         let mut state = BoschState::new();
-        state.power_raw = 12;
-        state.battery_voltage = 36;
-        state.battery_capacity_dah = 75;
-        state.battery_temp = -3;
+        assert_eq!(active_mode_index(&state), None);
 
-        assert_eq!(format_power(&state).as_str(), "50%");
-        assert_eq!(format_battery_details(&state).as_str(), "36V 7.5Ah -3C");
+        state.assist_level = 2;
+        state.ride_mode = RideMode::Tour;
+        assert_eq!(active_mode_index(&state), Some(3));
+
+        state.ride_mode = RideMode::Sport;
+        assert_eq!(active_mode_index(&state), Some(1));
+        state.ride_mode = RideMode::Speed;
+        assert_eq!(active_mode_index(&state), Some(2));
+
+        state.assist_level = 0;
+        assert_eq!(active_mode_index(&state), None);
     }
 }

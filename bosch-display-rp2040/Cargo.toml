@@ -25,6 +25,7 @@ firmware = [
     "dep:cortex-m-rt",
     "dep:portable-atomic",
 ]
+simulator = ["dep:embedded-graphics-simulator"]
 
 [[bin]]
 name = "bosch-display-rp2040"
@@ -32,6 +33,11 @@ path = "src/main.rs"
 required-features = ["firmware"]
 test = false
 bench = false
+
+[[bin]]
+name = "ui-preview"
+path = "src/bin/ui_preview.rs"
+required-features = ["simulator"]
 
 # Embassy async runtime for RP2040
 [dependencies]
@@ -54,6 +60,8 @@ display-interface-spi = { version = "0.5", optional = true }
 embedded-graphics = "0.8"
 embedded-graphics-framebuf = { version = "0.5", optional = true }
 embedded-gui = { version = "0.2.7", default-features = false, features = ["micromath", "rich-widgets"] }
+embedded-graphics-simulator = { version = "0.8", optional = true }
+micromath = "2"
 
 # String formatting in no_std
 heapless = "0.8"

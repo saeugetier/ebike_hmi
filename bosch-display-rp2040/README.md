@@ -85,8 +85,11 @@ rustup target add thumbv6m-none-eabi
 cargo install probe-rs-tools
 
 # Host unit tests (protocol and display formatting)
-cargo test
+cargo test --target x86_64-unknown-linux-gnu
 cargo clippy --all-targets -- -D warnings
+
+# Desktop UI preview (requires SDL2 development libraries)
+cargo run --bin ui-preview --features simulator --target x86_64-unknown-linux-gnu
 
 # Run firmware commands from this directory so .cargo/config.toml is applied.
 cargo check --target thumbv6m-none-eabi --features firmware
@@ -96,6 +99,11 @@ cargo build --release --target thumbv6m-none-eabi --features firmware
 # Flash via USB/SWD probe
 cargo run --release --target thumbv6m-none-eabi --features firmware
 ```
+
+The UI preview opens a 3× scaled display window. Use left/right to change speed,
+up/down to change battery bars, `M` to cycle assist modes, `O` for OFF,
+Page Up/Down to change assist level, `T` to toggle TRIP/TOTAL, `I` to toggle
+metric/imperial units, and Escape or `Q` to quit.
 
 ### Manual flashing (no probe, USB mass-storage)
 
