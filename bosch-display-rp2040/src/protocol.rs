@@ -402,6 +402,108 @@ mod tests {
     }
 
     #[test]
+    fn ignores_short_startup_frame_without_mutating_state() {
+        let mut state = BoschState::new();
+        state.assist_level = 2;
+        let original = state.clone();
+
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_INIT, 3, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn parses_trip_computer_and_ignores_short_frames() {
+        let mut state = BoschState::new();
+        let full_frame = frame(
+            CAN_ID_DU_RANGE,
+            7,
+            [0x00, 0xD8, 0x00, 0x00, 0x30, 0x39, 42, 0],
+        );
+
+        assert!(parse_frame(&full_frame, &mut state));
+        assert_eq!(state.speed_stat_tenths, 216);
+        assert_eq!(state.trip_m, 12_345);
+        assert_eq!(state.range_km, 42);
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_RANGE, 6, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn parses_operating_time_and_clamps_motor_power() {
+        let mut state = BoschState::new();
+        let full_frame = frame(CAN_ID_DU_STATS, 8, [0, 0, 0, 60, 0, 0, 0, u8::MAX]);
+
+        assert!(parse_frame(&full_frame, &mut state));
+        assert_eq!(state.op_time_s, 60);
+        assert_eq!(state.power_raw, DU_POWER_MAX);
+        assert_eq!(state.power_pct(), 100);
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_STATS, 7, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn parses_fault_slots_for_both_nodes_and_ignores_short_frames() {
+        let mut state = BoschState::new();
+        let drive_faults = frame(CAN_ID_DU_FAULTS, 8, [0, 0, 1, 2, 3, 4, 5, 6]);
+        let battery_faults = frame(CAN_ID_BP_FAULTS, 8, [0, 0, 7, 8, 9, 10, 11, 12]);
+
+        assert!(parse_frame(&drive_faults, &mut state));
+        assert!(parse_frame(&battery_faults, &mut state));
+        assert_eq!(state.drive_unit_faults, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(state.battery_faults, [7, 8, 9, 10, 11, 12]);
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_FAULTS, 7, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(parse_frame(
+            &frame(CAN_ID_BP_FAULTS, 7, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn captures_auth_challenge_and_response_and_ignores_short_frames() {
+        let mut state = BoschState::new();
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_CHALLENGE, 4, [1, 2, 3, 4, 0, 0, 0, 0]),
+            &mut state
+        ));
+        assert!(parse_frame(
+            &frame(CAN_ID_BP_RESPONSE, 4, [5, 6, 7, 8, 0, 0, 0, 0]),
+            &mut state
+        ));
+        assert_eq!(state.last_challenge, Some([1, 2, 3, 4]));
+        assert_eq!(state.last_response, Some([5, 6, 7, 8]));
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_DU_CHALLENGE, 3, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(parse_frame(
+            &frame(CAN_ID_BP_RESPONSE, 3, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
     fn clamps_extended_battery_fields() {
         let frame = frame(CAN_ID_BP_STATUS, 6, [42, 0, 9, 120, 0xFE, 37, 0, 0]);
         let mut state = BoschState::with_battery_layout(BatteryLayout::CommunityExtended);
@@ -413,6 +515,75 @@ mod tests {
         assert_eq!(state.battery_temp, -2);
         assert_eq!(state.battery_voltage, 37);
         assert_eq!(state.battery_capacity_dah, 42);
+    }
+
+    #[test]
+    fn parses_firmware_battery_gauge_and_ignores_short_frame() {
+        let mut state = BoschState::new();
+        let full_frame = frame(CAN_ID_BP_STATUS, 6, [12, 0, 4, 50, 5, 4, 0, 0]);
+
+        assert!(parse_frame(&full_frame, &mut state));
+        assert_eq!(state.battery_bars, 4);
+        assert_eq!(state.firmware_battery_bars, 4);
+        assert_eq!(state.battery_soc, 50);
+        assert_eq!(state.battery_temp, 5);
+        assert_eq!(state.battery_voltage, 4);
+        assert_eq!(state.battery_capacity_dah, 12);
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_BP_STATUS, 5, [0xFF; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn parses_hmi_control_flags_and_ignores_short_frames() {
+        let mut state = BoschState::new();
+        let full_frame = frame(CAN_ID_HMI_CONTROL, 3, [0xE3, 0, 0x08, 0, 0, 0, 0, 0]);
+
+        assert!(parse_frame(&full_frame, &mut state));
+        assert_eq!(state.hmi_control, 0xE3);
+        assert_eq!(state.assist_level, 3);
+        assert_eq!(state.ride_mode, RideMode::Tour);
+        assert!(state.light_on);
+        assert!(state.walk_assist_active);
+        assert_eq!(state.settings, 0x08);
+
+        let original = state.clone();
+        assert!(parse_frame(
+            &frame(CAN_ID_HMI_CONTROL, 2, [0x00; 8]),
+            &mut state
+        ));
+        assert!(state == original);
+    }
+
+    #[test]
+    fn converts_state_units_and_caps_power_percentage() {
+        let mut state = BoschState::new();
+        state.odometer_m = 1_234_567;
+        state.trip_m = 2_345;
+        state.speed_stat_tenths = 216;
+        state.power_raw = 12;
+
+        assert_eq!(state.odometer_km(), 1234.567);
+        assert_eq!(state.trip_km(), 2.345);
+        assert_eq!(state.speed_stat_kmh(), 21.6);
+        assert_eq!(state.power_pct(), 50);
+
+        state.power_raw = u8::MAX;
+        assert_eq!(state.power_pct(), 100);
+    }
+
+    #[test]
+    fn maps_all_known_ride_mode_ids_and_preserves_unknown_ids() {
+        assert_eq!(RideMode::from_id(1), RideMode::Eco);
+        assert_eq!(RideMode::from_id(2), RideMode::Sport);
+        assert_eq!(RideMode::from_id(3), RideMode::Speed);
+        assert_eq!(RideMode::from_id(4), RideMode::Tour);
+        assert_eq!(RideMode::from_id(0), RideMode::Unknown(0));
+        assert_eq!(RideMode::from_id(7), RideMode::Unknown(7));
     }
 
     #[test]
