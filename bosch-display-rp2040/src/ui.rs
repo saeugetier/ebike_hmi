@@ -89,6 +89,7 @@ where
     let (battery_level, _, battery_color) = battery_display(state);
     let active_mode = active_mode_index(state);
     let trip_value = format_distance_value(state.trip_km(), imperial);
+    let trip_unit_x = 23 + trip_value.len() as i32 * FontId::Vector(2).advance() as i32 + 4;
     let average_speed_value = format_speed_value(state.speed_stat_kmh(), imperial);
     let total_distance = format_odometer_value(state, imperial);
     let distance_unit = if imperial { "mi" } else { "km" };
@@ -137,7 +138,7 @@ where
             )?;
             add_label(
                 &mut gui,
-                88,
+                trip_unit_x,
                 163,
                 distance_unit,
                 LIGHT_BLUE,
@@ -212,6 +213,7 @@ where
     draw_dashboard_art(
         display,
         state.speed_kmh,
+        distance_mode,
         active_mode,
         battery_level,
         battery_color,
@@ -222,6 +224,7 @@ where
 fn draw_dashboard_art<D>(
     display: &mut D,
     speed_kmh: f32,
+    distance_mode: DistanceMode,
     active_mode: Option<usize>,
     battery_level: f32,
     battery_color: Rgb565,
@@ -262,13 +265,15 @@ where
         DIVIDER,
         1,
     )?;
-    draw_line(
-        display,
-        Point::new(120, 140),
-        Point::new(120, 172),
-        DIVIDER,
-        1,
-    )?;
+    if distance_mode == DistanceMode::Trip {
+        draw_line(
+            display,
+            Point::new(120, 140),
+            Point::new(120, 172),
+            DIVIDER,
+            1,
+        )?;
+    }
     draw_line(
         display,
         Point::new(16, 175),
@@ -473,7 +478,11 @@ fn format_distance_value(distance_km: f32, imperial: bool) -> String<8> {
     } else {
         distance_km
     };
-    write!(value, "{:.1}", distance).ok();
+    if distance >= 1000.0 {
+        write!(value, "{}", distance as u32).ok();
+    } else {
+        write!(value, "{:.1}", distance).ok();
+    }
     value
 }
 
@@ -630,6 +639,12 @@ mod tests {
         assert_eq!(format_odometer(&state, true).as_str(), "76.7 mi");
         assert_eq!(format_trip(&state, false).as_str(), "12.3 km");
         assert_eq!(format_trip(&state, true).as_str(), "7.7 mi");
+        assert_eq!(format_distance_value(99.9, false).as_str(), "99.9");
+        assert_eq!(format_distance_value(100.9, false).as_str(), "100.9");
+        assert_eq!(format_distance_value(999.9, false).as_str(), "999.9");
+        assert_eq!(format_distance_value(1000.9, false).as_str(), "1000");
+        assert_eq!(format_distance_value(161.0, true).as_str(), "100.0");
+        assert_eq!(format_distance_value(1610.0, true).as_str(), "1000");
     }
 
     #[test]

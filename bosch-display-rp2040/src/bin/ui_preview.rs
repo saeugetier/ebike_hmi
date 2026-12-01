@@ -90,7 +90,7 @@ fn demo_state() -> BoschState {
     state.du_initialized = true;
     state.speed_kmh = 24.0;
     state.odometer_m = 123_456_000;
-    state.trip_m = 12_800;
+    state.trip_m = 22123_800;
     state.speed_stat_tenths = 216;
     state.battery_layout = BatteryLayout::FirmwareGauge;
     state.battery_bars = 4;
