@@ -186,7 +186,6 @@ where
         }
     }
 
-    add_centered_label(&mut gui, "E-ASSIST", 176, LIGHT_BLUE, FontId::Tiny3x5)?;
     let mode_names = ["ECO", "SPORT", "SPEED", "TOUR"];
     let level_labels = ["0", "1", "2", "3"];
     for index in 0..mode_names.len() {
@@ -195,7 +194,7 @@ where
         add_centered_label_at(
             &mut gui,
             MODE_CENTERS[index],
-            184,
+            181,
             mode_names[index],
             mode_color,
             FontId::Medium4x7,
@@ -204,10 +203,10 @@ where
     add_centered_label_at(
         &mut gui,
         CENTER_X,
-        183,
+        177,
         level_labels[state.assist_level.min(3) as usize],
         SOFT_WHITE,
-        FontId::Vector(1),
+        FontId::Vector(2),
     )?;
     gui.render(display).map_err(UiError::Draw)?;
     draw_dashboard_art(
@@ -279,8 +278,8 @@ where
     )?;
     draw_line(
         display,
-        Point::new(30, 197),
-        Point::new(210, 197),
+        Point::new(30, 205),
+        Point::new(210, 205),
         DIVIDER,
         1,
     )?;
@@ -289,8 +288,8 @@ where
         let mode_center = MODE_CENTERS[active_mode];
         draw_line(
             display,
-            Point::new(mode_center - 10, 195),
-            Point::new(mode_center + 10, 195),
+            Point::new(mode_center - 10, 197),
+            Point::new(mode_center + 10, 197),
             CYAN,
             2,
         )?;
@@ -374,17 +373,17 @@ fn draw_battery<D>(display: &mut D, level: f32, color: Rgb565) -> Result<(), D::
 where
     D: DrawTarget<Color = Rgb565>,
 {
-    Rectangle::new(Point::new(79, 205), Size::new(77, 15))
+    Rectangle::new(Point::new(84, 211), Size::new(68, 15))
         .into_styled(PrimitiveStyle::with_stroke(SOFT_WHITE, 2))
         .draw(display)?;
-    Rectangle::new(Point::new(156, 209), Size::new(5, 7))
+    Rectangle::new(Point::new(152, 215), Size::new(4, 7))
         .into_styled(PrimitiveStyle::with_fill(SOFT_WHITE))
         .draw(display)?;
 
     let filled = (level.clamp(0.0, 1.0) * 5.0 + 0.5) as u8;
     for index in 0..5 {
         let cell_color = if index < filled { color } else { DARK_GRAY };
-        Rectangle::new(Point::new(84 + index as i32 * 14, 208), Size::new(10, 9))
+        Rectangle::new(Point::new(88 + index as i32 * 11, 214), Size::new(9, 9))
             .into_styled(PrimitiveStyle::with_fill(cell_color))
             .draw(display)?;
     }
