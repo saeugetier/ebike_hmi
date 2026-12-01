@@ -76,26 +76,33 @@ Unit startup frame `0x20` has been received.
 ## Building
 
 ```bash
+# Host commands also work from the repository root workspace.
+
 # Install Rust (https://rustup.rs) and add the target
 rustup target add thumbv6m-none-eabi
 
 # Install probe-rs (flash + RTT logging)
 cargo install probe-rs-tools
 
-# Check / build
-cargo check
-cargo build --release
+# Host unit tests (protocol and display formatting)
+cargo test
+cargo clippy --all-targets -- -D warnings
+
+# Run firmware commands from this directory so .cargo/config.toml is applied.
+cargo check --target thumbv6m-none-eabi --features firmware
+cargo clippy --target thumbv6m-none-eabi --features firmware -- -D warnings
+cargo build --release --target thumbv6m-none-eabi --features firmware
 
 # Flash via USB/SWD probe
-cargo run --release
+cargo run --release --target thumbv6m-none-eabi --features firmware
 ```
 
 ### Manual flashing (no probe, USB mass-storage)
 
 ```bash
-cargo build --release
+cargo build --release --target thumbv6m-none-eabi --features firmware
 # Convert ELF → UF2
-elf2uf2-rs target/thumbv6m-none-eabi/release/bosch-display-rp2040 bosch-display.uf2
+elf2uf2-rs ../target/thumbv6m-none-eabi/release/bosch-display-rp2040 bosch-display.uf2
 # Hold BOOT button, connect USB → copy bosch-display.uf2 to the RPI-RP2 drive
 ```
 

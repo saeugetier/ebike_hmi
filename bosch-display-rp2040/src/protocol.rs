@@ -180,6 +180,12 @@ impl BoschState {
     }
 }
 
+impl Default for BoschState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ─── CAN frame type ─────────────────────────────────────────────────────────
 
 /// A received CAN frame (standard 11-bit ID).
@@ -341,4 +347,86 @@ fn parse_hmi_control(f: &CanFrame, s: &mut BoschState) {
 /// Build the firmware's 3-byte HMI control payload.
 pub fn build_hmi_payload(control: u8, reset_flags: u8, settings: u8) -> [u8; 3] {
     [control, 0x80 | (reset_flags & 0x03), settings]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(id: u32, dlc: u8, data: [u8; 8]) -> CanFrame {
+        CanFrame { id, dlc, data }
+    }
+
+    #[test]
+    fn parses_drive_unit_speed_and_status_flags() {
+        let frame = frame(
+            CAN_ID_DU_SPEED,
+            7,
+            [0x00, 0x01, 0xE2, 0x40, 0x00, 0xFA, 0x03, 0],
+        );
+        let mut state = BoschState::new();
+
+        assert!(parse_frame(&frame, &mut state));
+        assert_eq!(state.odometer_m, 123_456);
+        assert_eq!(state.speed_kmh, 25.0);
+        assert!(state.light_on);
+        assert!(state.assist_suppressed);
+    }
+
+    #[test]
+    fn ignores_short_speed_frame_without_mutating_state() {
+        let mut state = BoschState::new();
+        state.odometer_m = 500;
+        state.speed_kmh = 12.5;
+        let frame = frame(CAN_ID_DU_SPEED, 6, [0xFF; 8]);
+
+        assert!(parse_frame(&frame, &mut state));
+        assert_eq!(state.odometer_m, 500);
+        assert_eq!(state.speed_kmh, 12.5);
+    }
+
+    #[test]
+    fn parses_startup_configuration() {
+        let frame = frame(CAN_ID_DU_INIT, 4, [0x92, 0x15, 0x01, 0x08, 0, 0, 0, 0]);
+        let mut state = BoschState::new();
+
+        assert!(parse_frame(&frame, &mut state));
+        assert!(state.du_initialized);
+        assert_eq!(state.assist_level, 2);
+        assert_eq!(state.ride_mode, RideMode::Sport);
+        assert!(state.walk_assist_active);
+        assert_eq!(state.mode_availability, 5);
+        assert!(state.walk_assist_enabled);
+        assert!(state.light_installed);
+        assert_eq!(state.settings, 0x08);
+    }
+
+    #[test]
+    fn clamps_extended_battery_fields() {
+        let frame = frame(CAN_ID_BP_STATUS, 6, [42, 0, 9, 120, 0xFE, 37, 0, 0]);
+        let mut state = BoschState::with_battery_layout(BatteryLayout::CommunityExtended);
+
+        assert!(parse_frame(&frame, &mut state));
+        assert_eq!(state.battery_bars, BARS_MAX);
+        assert_eq!(state.firmware_battery_bars, 37);
+        assert_eq!(state.battery_soc, 100);
+        assert_eq!(state.battery_temp, -2);
+        assert_eq!(state.battery_voltage, 37);
+        assert_eq!(state.battery_capacity_dah, 42);
+    }
+
+    #[test]
+    fn builds_hmi_payload_with_only_supported_reset_bits() {
+        assert_eq!(build_hmi_payload(0xD2, 0xFF, 0x08), [0xD2, 0x83, 0x08]);
+        assert_eq!(build_hmi_payload(0x00, 0x00, 0x00), [0x00, 0x80, 0x00]);
+    }
+
+    #[test]
+    fn unknown_frame_is_not_recognized() {
+        let mut state = BoschState::new();
+        let original = state.clone();
+
+        assert!(!parse_frame(&frame(0x7FF, 8, [0xAA; 8]), &mut state));
+        assert!(state == original);
+    }
 }

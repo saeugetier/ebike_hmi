@@ -1,6 +1,9 @@
 [target.thumbv6m-none-eabi]
 runner = "probe-rs run --chip RP2040 --speed 4000"
 rustflags = [
+    "-C", "linker=bosch-display-rp2040/scripts/link.sh",  # prints Flash/RAM usage after linking
+    "-C", "linker-flavor=ld.lld",
+    "-W", "linker-messages",
     "-C", "link-arg=-Tlink.x",    # cortex-m-rt main linker script → INCLUDEs memory.x
     "-C", "link-arg=-Tdefmt.x",   # gather defmt metadata into the .defmt section
     "-C", "link-arg=--nmagic",     # no page alignment (saves flash)

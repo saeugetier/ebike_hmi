@@ -85,16 +85,14 @@ where
     } else {
         CYAN
     };
-    gui.add_arc_gauge(
+    gui.add_gauge_needle(
         Rect::new(20, 8, 200, 200),
-        state.speed_kmh.clamp(0.0, 50.0),
+        state.speed_kmh,
         0.0,
         50.0,
         180,
         360,
-        5,
-        false,
-        label_style(arc_color, FontId::Tiny3x5),
+        Style::label().with_accent(arc_color),
     )?;
 
     add_label(
@@ -401,5 +399,70 @@ fn soc_color(soc: u8) -> Rgb565 {
         YELLOW
     } else {
         RED
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_conversion_rounds_and_clamps() {
+        assert_eq!(speed_tenths(25.04, false), 250);
+        assert_eq!(speed_tenths(25.06, false), 251);
+        assert_eq!(speed_tenths(-1.0, false), 0);
+        assert_eq!(speed_tenths(100.0, false), 999);
+        assert_eq!(speed_tenths(10.0, true), 62);
+    }
+
+    #[test]
+    fn formats_speed_and_distances_in_both_unit_systems() {
+        let mut state = BoschState::new();
+        state.range_km = 50;
+        state.odometer_m = 123_456;
+        state.trip_m = 12_340;
+
+        assert_eq!(format_speed(251).as_str(), "25.1");
+        assert_eq!(format_range(&state, false).as_str(), "50 km");
+        assert_eq!(format_range(&state, true).as_str(), "31.1 mi");
+        assert_eq!(format_odometer(&state, false).as_str(), "123 km");
+        assert_eq!(format_odometer(&state, true).as_str(), "76.7 mi");
+        assert_eq!(format_trip(&state, false).as_str(), "12.3 km");
+        assert_eq!(format_trip(&state, true).as_str(), "7.7 mi");
+    }
+
+    #[test]
+    fn displays_battery_gauge_and_extended_soc_correctly() {
+        let mut state = BoschState::new();
+        state.battery_bars = 4;
+        let (level, label, color) = battery_display(&state);
+        assert_eq!(level, 0.8);
+        assert_eq!(label.as_str(), "4/5");
+        assert_eq!(color, GREEN);
+
+        state.battery_bars = BARS_MAX + 1;
+        let (level, label, color) = battery_display(&state);
+        assert_eq!(level, 0.0);
+        assert_eq!(label.as_str(), "--");
+        assert_eq!(color, DARK_GRAY);
+
+        state.battery_layout = BatteryLayout::CommunityExtended;
+        state.battery_soc = 40;
+        let (level, label, color) = battery_display(&state);
+        assert_eq!(level, 0.4);
+        assert_eq!(label.as_str(), "40%");
+        assert_eq!(color, YELLOW);
+    }
+
+    #[test]
+    fn formats_power_and_battery_details() {
+        let mut state = BoschState::new();
+        state.power_raw = 12;
+        state.battery_voltage = 36;
+        state.battery_capacity_dah = 75;
+        state.battery_temp = -3;
+
+        assert_eq!(format_power(&state).as_str(), "50%");
+        assert_eq!(format_battery_details(&state).as_str(), "36V 7.5Ah -3C");
     }
 }

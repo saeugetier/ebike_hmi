@@ -47,7 +47,12 @@
 #![allow(async_fn_in_trait)]
 
 use embassy_executor::Spawner;
+use embassy_rp::executor::Executor;
 use embassy_rp::gpio::{Level, Output};
+use embassy_rp::multicore::{spawn_core1, Stack};
+use embassy_rp::peripherals::{PIN_2, PIN_3, PIN_4, PIN_5, SPI0};
+use embassy_rp::Peri;
+use static_cell::StaticCell;
 use embassy_rp::spi::{Blocking, Config as SpiConfig, Spi};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -70,10 +75,8 @@ unsafe extern "C" fn _defmt_panic() -> ! {
 }
 
 mod mcp2515;
-mod protocol;
-mod ui;
-
 use mcp2515::{Mcp2515, OscFreq};
+use bosch_display_rp2040::{protocol, ui};
 use protocol::{
     build_hmi_payload, parse_frame, BoschState, BARS_MAX, DU_POWER_MAX, HMI_INTERVAL_MS,
 };
@@ -95,8 +98,31 @@ const DEMO_WHEN_NO_CAN: bool = true;
 
 static STATE: Mutex<CriticalSectionRawMutex, BoschState> = Mutex::new(BoschState::new());
 
+static mut CORE1_STACK: Stack<8192> = Stack::new();
+static CORE1_EXECUTOR: StaticCell<Executor> = StaticCell::new();
+
 // Off-screen framebuffer (240x240xRgb565): draw full UI here, then flush once.
 static mut FRAMEBUFFER: [Rgb565; 240 * 240] = [Rgb565::BLACK; 240 * 240];
+
+type LcdSpi = embassy_rp::spi::Spi<
+    'static,
+    embassy_rp::peripherals::SPI1,
+    embassy_rp::spi::Blocking,
+>;
+type LcdDevice = embedded_hal_bus::spi::ExclusiveDevice<
+    LcdSpi,
+    embassy_rp::gpio::Output<'static>,
+    embedded_hal_bus::spi::NoDelay,
+>;
+type LcdInterface = display_interface_spi::SPIInterface<
+    LcdDevice,
+    embassy_rp::gpio::Output<'static>,
+>;
+type LcdDisplay = mipidsi::Display<
+    LcdInterface,
+    mipidsi::models::GC9A01,
+    embassy_rp::gpio::Output<'static>,
+>;
 
 // ─── Embassy entry point ─────────────────────────────────────────────────────
 
@@ -150,54 +176,62 @@ async fn main(spawner: Spawner) {
     // Turn on backlight after init
     lcd_bl.set_high();
 
-    // ── CAN SPI0 ─────────────────────────────────────────────────────────────
-    let mut can_spi_cfg = SpiConfig::default();
-    can_spi_cfg.frequency = 8_000_000; // 8 MHz – well within MCP2515 spec (max 10 MHz)
-
-    let can_spi: Spi<'_, _, Blocking> = Spi::new_blocking(
-        p.SPI0,
-        p.PIN_2, // SCK  – GP2
-        p.PIN_3, // MOSI – GP3
-        p.PIN_4, // MISO – GP4
-        can_spi_cfg,
-    );
-    let can_cs = Output::new(p.PIN_5, Level::High);
-
-    let mut can = Mcp2515::new(can_spi, can_cs);
-
     // ── Spawn tasks ───────────────────────────────────────────────────────────
+    // CAN (SPI0, MCP2515) runs on core 1 so the blocking LCD transfers on
+    // core 0 can never delay the 100 ms HMI frame or the RX buffer polling.
     spawner.spawn(display_task(display).unwrap());
 
-    // Try to initialise MCP2515, but keep UI alive even if CAN hardware
-    // is currently not connected.
+    let core1_stack = unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) };
+    // Core 1 owns SPI0, its pins and the MCP2515; they are created there.
+    let can_res = CanResources {
+        spi: p.SPI0,
+        sck: p.PIN_2,
+        mosi: p.PIN_3,
+        miso: p.PIN_4,
+        cs: p.PIN_5,
+    };
+    spawn_core1(p.CORE1, core1_stack, move || {
+        let executor = CORE1_EXECUTOR.init(Executor::new());
+        executor.run(|spawner| spawner.spawn(can_core_task(can_res).unwrap()));
+    });
+    defmt::info!("LCD GC9A01A ready (240×240); CAN task started on core 1");
+
+    loop {
+        Timer::after(Duration::from_millis(1000)).await;
+    }
+}
+
+struct CanResources {
+    spi: Peri<'static, SPI0>,
+    sck: Peri<'static, PIN_2>,
+    mosi: Peri<'static, PIN_3>,
+    miso: Peri<'static, PIN_4>,
+    cs: Peri<'static, PIN_5>,
+}
+
+/// Core 1 entry: set up SPI0 + MCP2515, then run the CAN loop. Without CAN
+/// hardware the UI keeps running (optionally with demo data).
+#[embassy_executor::task]
+async fn can_core_task(res: CanResources) {
+    let mut can_spi_cfg = SpiConfig::default();
+    can_spi_cfg.frequency = 8_000_000; // well within MCP2515 spec (max 10 MHz)
+    let can_spi: Spi<'static, _, Blocking> =
+        Spi::new_blocking(res.spi, res.sck, res.mosi, res.miso, can_spi_cfg);
+    let can_cs = Output::new(res.cs, Level::High);
+    let mut can = Mcp2515::new(can_spi, can_cs);
+
     match can.init(CAN_OSC) {
         Ok(()) => {
-            {
-                let mut state = STATE.lock().await;
-                state.can_available = true;
-            }
+            STATE.lock().await.can_available = true;
             defmt::info!("MCP2515 initialised at 125 kbaud");
-            defmt::info!("LCD GC9A01A ready (240×240)");
-
-            // The CAN task takes ownership of `can`; we run it on the current core
-            // by directly awaiting it (it loops forever).
             can_task(can).await;
         }
         Err(_) => {
-            {
-                let mut state = STATE.lock().await;
-                state.can_available = false;
-            }
+            STATE.lock().await.can_available = false;
             defmt::warn!("MCP2515 missing or misconfigured; UI continues without CAN");
-            defmt::info!("LCD GC9A01A ready (240×240)");
-
             if DEMO_WHEN_NO_CAN {
-                spawner.spawn(demo_task().unwrap());
                 defmt::info!("Demo mode active (no CAN)");
-            }
-
-            loop {
-                Timer::after(Duration::from_millis(1000)).await;
+                demo_task().await;
             }
         }
     }
@@ -224,7 +258,7 @@ where
         loop {
             match can.receive() {
                 Ok(Some(frame)) => {
-                    if frame.id == protocol::CAN_ID_DU_SPEED as u32 {
+                    if frame.id == protocol::CAN_ID_DU_SPEED {
                         since_0x21_ms = 0;
                     }
                     let mut state = STATE.lock().await;
@@ -284,18 +318,7 @@ where
 
 #[embassy_executor::task]
 async fn display_task(
-    mut display: mipidsi::Display<
-        display_interface_spi::SPIInterface<
-            embedded_hal_bus::spi::ExclusiveDevice<
-                embassy_rp::spi::Spi<'static, embassy_rp::peripherals::SPI1, embassy_rp::spi::Blocking>,
-                embassy_rp::gpio::Output<'static>,
-                embedded_hal_bus::spi::NoDelay,
-            >,
-            embassy_rp::gpio::Output<'static>,
-        >,
-        mipidsi::models::GC9A01,
-        embassy_rp::gpio::Output<'static>,
-    >,
+    mut display: LcdDisplay,
 ) {
     let mut last_state: Option<BoschState> = None;
     let full_area = Rectangle::new(Point::zero(), Size::new(240, 240));
@@ -339,7 +362,6 @@ async fn display_task(
 
 // ─── Demo mode task (no CAN attached) ───────────────────────────────────────
 
-#[embassy_executor::task]
 async fn demo_task() {
     let mut speed_tenths: i16 = 0; // 0.1 km/h units
     let mut speed_dir: i16 = 1;
@@ -372,12 +394,12 @@ async fn demo_task() {
             } else {
                 45 + (phase as u8 - 50)
             };
-            s.battery_bars = ((soc as u16 * BARS_MAX as u16 + 99) / 100) as u8;
+            s.battery_bars = (soc as u16 * BARS_MAX as u16).div_ceil(100) as u8;
             s.range_km = 35 + (soc / 2);
             s.trip_m = s.trip_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
             s.speed_stat_tenths = speed_tenths as u16;
             s.power_raw = ((speed_tenths as u32 * DU_POWER_MAX as u32) / 350) as u8;
-            if tick_100ms % 10 == 0 {
+            if tick_100ms.is_multiple_of(10) {
                 s.op_time_s = s.op_time_s.wrapping_add(1);
             }
             s.assist_level = ((tick_100ms / 40) % 4) as u8;
@@ -387,7 +409,7 @@ async fn demo_task() {
                 2 => protocol::RideMode::Speed,
                 _ => protocol::RideMode::Tour,
             };
-            s.light_on = ((tick_100ms / 25) % 2) == 0;
+            s.light_on = (tick_100ms / 25).is_multiple_of(2);
             s.odometer_m = s.odometer_m.wrapping_add((1 + (speed_tenths as u32 / 70)).max(1));
         }
 
