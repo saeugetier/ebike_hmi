@@ -610,7 +610,10 @@ mod tests {
     #[test]
     fn speed_arc_runs_from_green_to_red() {
         assert_eq!(speed_arc_color(0.0), GREEN);
+        assert_eq!(speed_arc_color(0.5), Rgb565::new(15, 31, 0));
         assert_eq!(speed_arc_color(1.0), RED);
+        assert_eq!(speed_arc_color(-0.5), GREEN);
+        assert_eq!(speed_arc_color(1.5), RED);
     }
 
     #[test]
@@ -671,19 +674,62 @@ mod tests {
     }
 
     #[test]
-    fn selects_off_and_the_active_assist_mode() {
+    fn maps_every_firmware_battery_bar_level() {
+        let expected = [
+            (0.0, "0%", RED),
+            (0.2, "20%", RED),
+            (0.4, "40%", YELLOW),
+            (0.6, "60%", YELLOW),
+            (0.8, "80%", GREEN),
+            (1.0, "100%", GREEN),
+        ];
+
+        for (bars, (expected_level, expected_label, expected_color)) in
+            expected.into_iter().enumerate()
+        {
+            let mut state = BoschState::new();
+            state.battery_bars = bars as u8;
+
+            let (level, label, color) = battery_display(&state);
+            assert_eq!(level, expected_level);
+            assert_eq!(label.as_str(), expected_label);
+            assert_eq!(color, expected_color);
+        }
+    }
+
+    #[test]
+    fn clamps_extended_soc_to_full_charge() {
+        let mut state = BoschState::with_battery_layout(BatteryLayout::CommunityExtended);
+        state.battery_soc = u8::MAX;
+
+        let (level, label, color) = battery_display(&state);
+        assert_eq!(level, 1.0);
+        assert_eq!(label.as_str(), "100%");
+        assert_eq!(color, GREEN);
+    }
+
+    #[test]
+    fn maps_all_protocol_modes_and_ignores_unknown_modes() {
         let mut state = BoschState::new();
         assert_eq!(active_mode_index(&state), None);
 
         state.assist_level = 2;
-        state.ride_mode = RideMode::Tour;
-        assert_eq!(active_mode_index(&state), Some(3));
+        state.ride_mode = RideMode::Eco;
+        assert_eq!(active_mode_index(&state), Some(0));
 
         state.ride_mode = RideMode::Sport;
         assert_eq!(active_mode_index(&state), Some(1));
+
         state.ride_mode = RideMode::Speed;
         assert_eq!(active_mode_index(&state), Some(2));
 
+        state.ride_mode = RideMode::Tour;
+        assert_eq!(active_mode_index(&state), Some(3));
+
+        state.ride_mode = RideMode::Unknown(7);
+        assert_eq!(active_mode_index(&state), None);
+
+        state.ride_mode = RideMode::Eco;
         state.assist_level = 0;
         assert_eq!(active_mode_index(&state), None);
     }
