@@ -50,19 +50,40 @@ Connect MCP2515 CANH/CANL to the bike's CAN bus (green/yellow wires).
 The MCP2515 module must have an oscillator crystal; edit `CAN_OSC` in
 `src/main.rs` to match (`OscFreq::Mhz8` or `OscFreq::Mhz16`).
 
-## Display layout
+## Display functions
 
-```
-           TURBO  [L]
-         ┄┄┄┄┄┄┄┄┄┄┄┄
-            25.1 km/h
-         ###--  72%
-           36V  +22°C
-         48 km    75%
-         ▓▓▓▓▓▓▓░░░░░
-         12 345.678 km
-           02h 15m
-```
+The round display is organized into four information areas:
+
+- **Speedometer:** Analog 0–50 km/h needle, colored progress arc, tick marks,
+  and a large digital speed readout.
+- **Distance:** TRIP shows trip distance and the reported average/maximum speed
+  statistic. TOTAL shows the odometer reading.
+- **Assist:** ECO, SPORT, SPEED, and TOUR are shown together. The selected
+  riding mode is highlighted and the assist level (0–3) is shown prominently
+  between SPORT and SPEED. Assist level 0 represents OFF.
+- **Battery:** Five charge bars show the battery gauge; no percentage is shown.
+
+## Buttons
+
+The five display buttons are assigned as follows:
+
+| Button | GPIO | J2 pin | Position | Function |
+|---|---:|---:|---|---|
+| SW1 | GPIO16 | 1 | Bottom right | Increase assist level |
+| SW2 | GPIO17 | 3 | Bottom left | Decrease assist level |
+| SW3 | GPIO18 | 5 | Left | Short press: switch between ODO and TRIP. Long press: reset trip distance. |
+| SW4 | GPIO19 | 7 | Right | Cycle through ECO, SPORT, SPEED, and TOUR |
+| SW5 | GPIO20 | 9 | Top | Short press: change display brightness. Long press: turn the light on, when supported. |
+
+Configure these GPIOs as inputs with pull-ups. Each button connects its GPIO to
+GND when pressed, so the input reads HIGH when released and LOW when pressed.
+
+The firmware polls the buttons every 10 ms and debounces input. Long presses
+are recognized after approximately 750 ms. SW5 short presses cycle backlight
+brightness through 100%, 75%, 50%, and 25%; its long press requests the headlight
+only when the Drive Unit reports that a light is installed. SW3 long press
+clears the displayed trip value and queues the one-shot trip-reset flag for the
+next HMI `0x40` frame. The PC preview also supports keyboard controls for testing.
 
 ## HMI simulation (optional)
 
