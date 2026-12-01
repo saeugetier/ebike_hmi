@@ -388,7 +388,7 @@ where
     let filled = (level.clamp(0.0, 1.0) * 5.0 + 0.5) as u8;
     for index in 0..5 {
         let cell_color = if index < filled { color } else { DARK_GRAY };
-        Rectangle::new(Point::new(88 + index as i32 * 11, 214), Size::new(9, 9))
+        Rectangle::new(Point::new(88 + index as i32 * 12, 214), Size::new(11, 9))
             .into_styled(PrimitiveStyle::with_fill(cell_color))
             .draw(display)?;
     }
