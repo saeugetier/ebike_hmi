@@ -72,6 +72,14 @@ fn main() -> Result<(), &'static str> {
                         state.settings ^= 0x08;
                         changed = true;
                     }
+                    Keycode::C => {
+                        state.can_available = !state.can_available;
+                        changed = true;
+                    }
+                    Keycode::L => {
+                        state.light_on = !state.light_on;
+                        changed = true;
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -86,16 +94,18 @@ fn main() -> Result<(), &'static str> {
 
 fn demo_state() -> BoschState {
     let mut state = BoschState::new();
-    state.can_available = true;
+    state.can_available = false;
     state.du_initialized = true;
     state.speed_kmh = 24.0;
     state.odometer_m = 123_456_000;
-    state.trip_m = 22123_800;
+    state.trip_m = 22_123_800;
     state.speed_stat_tenths = 216;
     state.battery_layout = BatteryLayout::FirmwareGauge;
     state.battery_bars = 4;
     state.assist_level = 2;
     state.ride_mode = RideMode::Tour;
+    state.light_installed = true;
+    state.light_on = true;
     state
 }
 

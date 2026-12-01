@@ -87,6 +87,7 @@ where
     let speed = format_speed(speed_tenths);
     let speed_unit = if imperial { "mph" } else { "km/h" };
     let (battery_level, _, battery_color) = battery_display(state);
+    let demo_mode = !state.can_available;
     let active_mode = active_mode_index(state);
     let trip_value = format_distance_value(state.trip_km(), imperial);
     let trip_unit_x = 23 + trip_value.len() as i32 * FontId::Vector(2).advance() as i32 + 4;
@@ -95,6 +96,10 @@ where
     let distance_unit = if imperial { "mi" } else { "km" };
 
     let mut gui = GuiContext::<40, 4, 32>::new(Rect::new(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT));
+
+    if demo_mode {
+        add_label(&mut gui, 64, 106, "DEMO", YELLOW, FontId::Medium4x7)?;
+    }
 
     let speed_font = FontId::Vector(3);
     add_centered_label(
@@ -213,6 +218,7 @@ where
     draw_dashboard_art(
         display,
         state.speed_kmh,
+        state.light_on,
         distance_mode,
         active_mode,
         battery_level,
@@ -224,6 +230,7 @@ where
 fn draw_dashboard_art<D>(
     display: &mut D,
     speed_kmh: f32,
+    light_on: bool,
     distance_mode: DistanceMode,
     active_mode: Option<usize>,
     battery_level: f32,
@@ -257,6 +264,10 @@ where
     Circle::new(Point::new(NEEDLE_PIVOT.x - 2, NEEDLE_PIVOT.y - 2), 4)
         .into_styled(PrimitiveStyle::with_fill(SOFT_WHITE))
         .draw(display)?;
+
+    if light_on {
+        draw_headlight_icon(display)?;
+    }
 
     draw_line(
         display,
@@ -301,6 +312,36 @@ where
     }
 
     draw_battery(display, battery_level, battery_color)
+}
+
+fn draw_headlight_icon<D>(display: &mut D) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = Rgb565>,
+{
+    Circle::new(Point::new(151, 106), 8)
+        .into_styled(PrimitiveStyle::with_stroke(YELLOW, 2))
+        .draw(display)?;
+    draw_line(
+        display,
+        Point::new(160, 107),
+        Point::new(166, 104),
+        YELLOW,
+        1,
+    )?;
+    draw_line(
+        display,
+        Point::new(160, 110),
+        Point::new(168, 110),
+        YELLOW,
+        1,
+    )?;
+    draw_line(
+        display,
+        Point::new(160, 113),
+        Point::new(166, 116),
+        YELLOW,
+        1,
+    )
 }
 
 fn draw_gradient_arc<D>(display: &mut D, speed_kmh: f32) -> Result<(), D::Error>
