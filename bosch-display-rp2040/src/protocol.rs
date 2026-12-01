@@ -357,6 +357,10 @@ mod tests {
         CanFrame { id, dlc, data }
     }
 
+    // Purpose: Verify decoding of odometer, speed, and status flags from a DU speed frame.
+    // Precondition: The frame has ID 0x21 and contains all seven required bytes.
+    // Test: Parse known big-endian odometer/speed values with both status bits set.
+    // Evaluation of Results: All decoded values and flags match the frame payload.
     #[test]
     fn parses_drive_unit_speed_and_status_flags() {
         let frame = frame(
@@ -373,6 +377,10 @@ mod tests {
         assert!(state.assist_suppressed);
     }
 
+    // Purpose: Ensure incomplete speed frames cannot corrupt the current state.
+    // Precondition: The state contains known values and the frame is one byte short.
+    // Test: Parse a 0x21 frame with DLC 6.
+    // Evaluation of Results: The frame is recognized, but odometer and speed remain unchanged.
     #[test]
     fn ignores_short_speed_frame_without_mutating_state() {
         let mut state = BoschState::new();
@@ -385,6 +393,10 @@ mod tests {
         assert_eq!(state.speed_kmh, 12.5);
     }
 
+    // Purpose: Verify startup configuration fields are decoded from frame 0x20.
+    // Precondition: The frame contains the complete four-byte configuration payload.
+    // Test: Parse assist, riding mode, walk-assist, availability, light, and settings bits.
+    // Evaluation of Results: BoschState reflects every field encoded in the payload.
     #[test]
     fn parses_startup_configuration() {
         let frame = frame(CAN_ID_DU_INIT, 4, [0x92, 0x15, 0x01, 0x08, 0, 0, 0, 0]);
@@ -401,6 +413,10 @@ mod tests {
         assert_eq!(state.settings, 0x08);
     }
 
+    // Purpose: Ensure incomplete startup frames leave the state untouched.
+    // Precondition: The state has a known assist level and the frame DLC is below 4.
+    // Test: Parse a 0x20 frame with DLC 3.
+    // Evaluation of Results: The frame ID is recognized, but no state field changes.
     #[test]
     fn ignores_short_startup_frame_without_mutating_state() {
         let mut state = BoschState::new();
@@ -414,6 +430,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify trip distance, range, and speed statistic decoding.
+    // Precondition: A complete seven-byte 0x22 payload is available.
+    // Test: Parse known big-endian values, then parse a short frame.
+    // Evaluation of Results: Valid fields decode correctly and the short frame preserves state.
     #[test]
     fn parses_trip_computer_and_ignores_short_frames() {
         let mut state = BoschState::new();
@@ -436,6 +456,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify operating-time decoding and motor-power clamping.
+    // Precondition: The complete 0x24 payload includes time and power bytes.
+    // Test: Parse an over-range power value, then a frame with DLC 7.
+    // Evaluation of Results: Power is capped at DU_POWER_MAX and short input changes nothing.
     #[test]
     fn parses_operating_time_and_clamps_motor_power() {
         let mut state = BoschState::new();
@@ -454,6 +478,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify fault slots are copied for both Drive Unit and Battery Pack frames.
+    // Precondition: Each valid fault frame has DLC 8 with six codes in bytes 2 through 7.
+    // Test: Parse both node IDs, then submit short versions of each frame.
+    // Evaluation of Results: Valid codes are copied and short frames preserve both arrays.
     #[test]
     fn parses_fault_slots_for_both_nodes_and_ignores_short_frames() {
         let mut state = BoschState::new();
@@ -477,6 +505,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify authentication challenge and response capture.
+    // Precondition: Both authentication frames contain four payload bytes.
+    // Test: Parse valid 0x29/0x35 frames followed by short versions.
+    // Evaluation of Results: Valid bytes are stored and short frames do not overwrite them.
     #[test]
     fn captures_auth_challenge_and_response_and_ignores_short_frames() {
         let mut state = BoschState::new();
@@ -503,6 +535,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify extended battery fields are clamped and signed temperature is decoded.
+    // Precondition: Battery layout is CommunityExtended and the frame has six bytes.
+    // Test: Parse bars above the maximum, SOC above 100, and a negative temperature byte.
+    // Evaluation of Results: Bars/SOC are capped and the remaining fields match the payload.
     #[test]
     fn clamps_extended_battery_fields() {
         let frame = frame(CAN_ID_BP_STATUS, 6, [42, 0, 9, 120, 0xFE, 37, 0, 0]);
@@ -517,6 +553,10 @@ mod tests {
         assert_eq!(state.battery_capacity_dah, 42);
     }
 
+    // Purpose: Verify firmware battery-gauge decoding and short-frame protection.
+    // Precondition: Battery layout defaults to FirmwareGauge; valid input has DLC 6.
+    // Test: Parse gauge byte 5 and then submit a five-byte frame.
+    // Evaluation of Results: Gauge and extended raw fields decode; short input preserves state.
     #[test]
     fn parses_firmware_battery_gauge_and_ignores_short_frame() {
         let mut state = BoschState::new();
@@ -538,6 +578,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify HMI control bits update assist, mode, light, walk assist, and settings.
+    // Precondition: The control frame has all three required bytes.
+    // Test: Parse a payload with assist level 3 and all control flags enabled.
+    // Evaluation of Results: State fields match the payload and a short frame is ignored.
     #[test]
     fn parses_hmi_control_flags_and_ignores_short_frames() {
         let mut state = BoschState::new();
@@ -559,6 +603,10 @@ mod tests {
         assert!(state == original);
     }
 
+    // Purpose: Verify unit conversions and the upper bound of the power percentage.
+    // Precondition: State fields contain known metric values and motor-power readings.
+    // Test: Convert metres/tenths to display units and evaluate normal/over-range power.
+    // Evaluation of Results: Conversions are exact and power percentage never exceeds 100.
     #[test]
     fn converts_state_units_and_caps_power_percentage() {
         let mut state = BoschState::new();
@@ -576,6 +624,10 @@ mod tests {
         assert_eq!(state.power_pct(), 100);
     }
 
+    // Purpose: Verify all known ride-mode IDs and preservation of unknown IDs.
+    // Precondition: Inputs cover IDs 1 through 4 plus unassigned values.
+    // Test: Convert each ID with RideMode::from_id.
+    // Evaluation of Results: IDs map to ECO/SPORT/SPEED/TOUR; others remain Unknown(id).
     #[test]
     fn maps_all_known_ride_mode_ids_and_preserves_unknown_ids() {
         assert_eq!(RideMode::from_id(1), RideMode::Eco);
@@ -586,12 +638,20 @@ mod tests {
         assert_eq!(RideMode::from_id(7), RideMode::Unknown(7));
     }
 
+    // Purpose: Verify HMI payload construction only includes supported reset bits.
+    // Precondition: Control, reset flags, and settings are supplied as bytes.
+    // Test: Build payloads with all reset bits set and with none set.
+    // Evaluation of Results: Byte 1 always sets bit 7 and masks reset bits to bits 0–1.
     #[test]
     fn builds_hmi_payload_with_only_supported_reset_bits() {
         assert_eq!(build_hmi_payload(0xD2, 0xFF, 0x08), [0xD2, 0x83, 0x08]);
         assert_eq!(build_hmi_payload(0x00, 0x00, 0x00), [0x00, 0x80, 0x00]);
     }
 
+    // Purpose: Ensure unknown CAN IDs are rejected without changing state.
+    // Precondition: The frame ID is not defined by the target protocol profile.
+    // Test: Parse an unknown 0x7FF frame and compare state to its original value.
+    // Evaluation of Results: Parsing returns false and BoschState remains identical.
     #[test]
     fn unknown_frame_is_not_recognized() {
         let mut state = BoschState::new();
