@@ -124,7 +124,8 @@ cargo run --release --target thumbv6m-none-eabi --features firmware
 The UI preview opens a 3× scaled display window. Use left/right to change speed,
 up/down to change battery bars, `M` to cycle assist modes, `O` for OFF,
 Page Up/Down to change assist level, `T` to toggle TRIP/TOTAL, `I` to toggle
-metric/imperial units, and Escape or `Q` to quit.
+metric/imperial units, `C` to toggle CAN/demo status, `L` to toggle the light,
+and Escape or `Q` to quit.
 
 ### Manual flashing (no probe, USB mass-storage)
 
