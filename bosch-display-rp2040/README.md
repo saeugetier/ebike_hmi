@@ -80,10 +80,11 @@ GND when pressed, so the input reads HIGH when released and LOW when pressed.
 
 The firmware polls the buttons every 10 ms and debounces input. Long presses
 are recognized after approximately 750 ms. SW5 short presses cycle backlight
-brightness through 100%, 75%, 50%, and 25%; its long press requests the headlight
-only when the Drive Unit reports that a light is installed. SW3 long press
-clears the displayed trip value and queues the one-shot trip-reset flag for the
-next HMI `0x40` frame. The PC preview also supports keyboard controls for testing.
+brightness through approximately logarithmic 100%, 50%, 12%, and 5%
+stages; its long press requests the headlight only when the Drive Unit reports
+that a light is installed. SW3 long press clears the displayed trip value and
+queues the one-shot trip-reset flag for the next HMI `0x40` frame. The PC
+preview also supports keyboard controls for testing.
 
 ## HMI simulation (optional)
 

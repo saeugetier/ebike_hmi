@@ -101,6 +101,7 @@ const DEMO_WHEN_NO_CAN: bool = true;
 static STATE: Mutex<CriticalSectionRawMutex, BoschState> = Mutex::new(BoschState::new());
 static DISTANCE_MODE_TOTAL: AtomicBool = AtomicBool::new(false);
 static TRIP_RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
+const BRIGHTNESS_LEVELS: [u8; 4] = [100, 50, 12, 5];
 
 static mut CORE1_STACK: Stack<8192> = Stack::new();
 static CORE1_EXECUTOR: StaticCell<Executor> = StaticCell::new();
@@ -295,11 +296,11 @@ async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<'static>) {
         ButtonDebouncer::new(),
         ButtonDebouncer::new(),
     ];
-    let brightness_levels = [100, 75, 50, 25];
     let mut brightness_index = 0;
 
     loop {
         Timer::after(Duration::from_millis(10)).await;
+
         let events = [
             debouncers[0].update(buttons.sw1.is_low()),
             debouncers[1].update(buttons.sw2.is_low()),
@@ -334,9 +335,10 @@ async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<'static>) {
         }
         match events[4] {
             ButtonEvent::ShortPress => {
-                brightness_index = (brightness_index + 1) % brightness_levels.len();
+                brightness_index =
+                    ((brightness_index as usize + 1) % BRIGHTNESS_LEVELS.len()) as u8;
                 backlight
-                    .set_duty_cycle_percent(brightness_levels[brightness_index])
+                    .set_duty_cycle_percent(BRIGHTNESS_LEVELS[brightness_index as usize])
                     .unwrap();
             }
             ButtonEvent::LongPress => {
