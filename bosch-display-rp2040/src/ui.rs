@@ -38,9 +38,49 @@ const SPEED_READOUT_CENTER_Y: i32 = 78;
 const MODE_CENTERS: [i32; 4] = [40, 82, 158, 200];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum DistanceMode {
     Trip,
     Total,
+    Range,
+}
+
+impl DistanceMode {
+    pub fn from_index(index: u8) -> Self {
+        match index {
+            1 => Self::Total,
+            2 => Self::Range,
+            _ => Self::Trip,
+        }
+    }
+
+    pub fn next(self, state: &BoschState) -> Self {
+        if active_fault(state).is_some() {
+            return self;
+        }
+        match self {
+            Self::Trip => Self::Total,
+            Self::Total => Self::Range,
+            Self::Range => Self::Trip,
+        }
+    }
+}
+
+pub fn active_fault(state: &BoschState) -> Option<(&'static str, u8)> {
+    state
+        .drive_unit_faults
+        .iter()
+        .copied()
+        .find(|code| *code != 0)
+        .map(|code| ("DU", code))
+        .or_else(|| {
+            state
+                .battery_faults
+                .iter()
+                .copied()
+                .find(|code| *code != 0)
+                .map(|code| ("BAT", code))
+        })
 }
 
 pub enum UiError<E> {
@@ -94,6 +134,19 @@ where
     let average_speed_value = format_speed_value(state.speed_stat_kmh(), imperial);
     let total_distance = format_odometer_value(state, imperial);
     let distance_unit = if imperial { "mi" } else { "km" };
+    let mut range_value = String::<12>::new();
+    if imperial {
+        write!(range_value, "{:.1}", state.range_km as f32 * 0.6214).ok();
+    } else {
+        write!(range_value, "{}", state.range_km).ok();
+    }
+    let fault = active_fault(state);
+    let mut fault_label = String::<16>::new();
+    let mut fault_code = String::<8>::new();
+    if let Some((source, code)) = fault {
+        write!(fault_label, "{} ERROR", source).ok();
+        write!(fault_code, "0x{:02X}", code).ok();
+    }
 
     let mut gui = GuiContext::<40, 4, 32>::new(Rect::new(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT));
 
@@ -130,65 +183,75 @@ where
         )?;
     }
 
-    match distance_mode {
-        DistanceMode::Trip => {
-            add_label(&mut gui, 23, 140, "TRIP", LIGHT_BLUE, FontId::Medium4x7)?;
-            add_label(
-                &mut gui,
-                23,
-                149,
-                trip_value.as_str(),
-                SOFT_WHITE,
-                FontId::Vector(2),
-            )?;
-            add_label(
-                &mut gui,
-                trip_unit_x,
-                163,
-                distance_unit,
-                LIGHT_BLUE,
-                FontId::Medium4x7,
-            )?;
-            add_label(&mut gui, 128, 140, "Ø SPEED", LIGHT_BLUE, FontId::Medium4x7)?;
-            add_label(
-                &mut gui,
-                128,
-                149,
-                average_speed_value.as_str(),
-                SOFT_WHITE,
-                FontId::Vector(2),
-            )?;
-            add_label(
-                &mut gui,
-                193,
-                163,
-                speed_unit,
-                LIGHT_BLUE,
-                FontId::Medium4x7,
-            )?;
-        }
-        DistanceMode::Total => {
-            add_centered_label(&mut gui, "TOTAL", 140, LIGHT_BLUE, FontId::Medium4x7)?;
-            let number_width = total_distance.len() as i32 * FontId::Vector(2).advance() as i32;
-            let unit_width = distance_unit.len() as i32 * FontId::Medium4x7.advance() as i32;
-            let total_width = number_width + 4 + unit_width;
-            let start_x = CENTER_X - total_width / 2;
-            add_label(
-                &mut gui,
-                start_x,
-                149,
-                total_distance.as_str(),
-                SOFT_WHITE,
-                FontId::Vector(2),
-            )?;
-            add_label(
-                &mut gui,
-                start_x + number_width + 4,
-                163,
-                distance_unit,
-                LIGHT_BLUE,
-                FontId::Medium4x7,
-            )?;
+    if fault.is_some() {
+        add_centered_label(&mut gui, fault_label.as_str(), 140, RED, FontId::Medium4x7)?;
+        add_centered_label(&mut gui, fault_code.as_str(), 149, RED, FontId::Vector(2))?;
+    } else {
+        match distance_mode {
+            DistanceMode::Trip => {
+                add_label(&mut gui, 23, 140, "TRIP", LIGHT_BLUE, FontId::Medium4x7)?;
+                add_label(
+                    &mut gui,
+                    23,
+                    149,
+                    trip_value.as_str(),
+                    SOFT_WHITE,
+                    FontId::Vector(2),
+                )?;
+                add_label(
+                    &mut gui,
+                    trip_unit_x,
+                    163,
+                    distance_unit,
+                    LIGHT_BLUE,
+                    FontId::Medium4x7,
+                )?;
+                add_label(&mut gui, 128, 140, "Ø SPEED", LIGHT_BLUE, FontId::Medium4x7)?;
+                add_label(
+                    &mut gui,
+                    128,
+                    149,
+                    average_speed_value.as_str(),
+                    SOFT_WHITE,
+                    FontId::Vector(2),
+                )?;
+                add_label(
+                    &mut gui,
+                    193,
+                    163,
+                    speed_unit,
+                    LIGHT_BLUE,
+                    FontId::Medium4x7,
+                )?;
+            }
+            DistanceMode::Total | DistanceMode::Range => {
+                let (label, distance) = if distance_mode == DistanceMode::Total {
+                    ("TOTAL", total_distance.as_str())
+                } else {
+                    ("RANGE", range_value.as_str())
+                };
+                add_centered_label(&mut gui, label, 140, LIGHT_BLUE, FontId::Medium4x7)?;
+                let number_width = distance.len() as i32 * FontId::Vector(2).advance() as i32;
+                let unit_width = distance_unit.len() as i32 * FontId::Medium4x7.advance() as i32;
+                let total_width = number_width + 4 + unit_width;
+                let start_x = CENTER_X - total_width / 2;
+                add_label(
+                    &mut gui,
+                    start_x,
+                    149,
+                    distance,
+                    SOFT_WHITE,
+                    FontId::Vector(2),
+                )?;
+                add_label(
+                    &mut gui,
+                    start_x + number_width + 4,
+                    163,
+                    distance_unit,
+                    LIGHT_BLUE,
+                    FontId::Medium4x7,
+                )?;
+            }
         }
     }
 
@@ -219,7 +282,7 @@ where
         display,
         state.speed_kmh,
         state.light_on,
-        distance_mode,
+        distance_mode == DistanceMode::Trip && fault.is_none(),
         active_mode,
         battery_level,
         battery_color,
@@ -231,7 +294,7 @@ fn draw_dashboard_art<D>(
     display: &mut D,
     speed_kmh: f32,
     light_on: bool,
-    distance_mode: DistanceMode,
+    show_trip_separator: bool,
     active_mode: Option<usize>,
     battery_level: f32,
     battery_color: Rgb565,
@@ -276,7 +339,7 @@ where
         DIVIDER,
         1,
     )?;
-    if distance_mode == DistanceMode::Trip {
+    if show_trip_separator {
         draw_line(
             display,
             Point::new(120, 140),
@@ -626,6 +689,81 @@ fn soc_color(soc: u8) -> Rgb565 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::convert::Infallible;
+    use embedded_graphics::{prelude::OriginDimensions, Pixel};
+
+    struct DistancePanelProbe {
+        separator: Rgb565,
+        error_pixels: usize,
+    }
+
+    impl OriginDimensions for DistancePanelProbe {
+        fn size(&self) -> Size {
+            Size::new(DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        }
+    }
+
+    impl DrawTarget for DistancePanelProbe {
+        type Color = Rgb565;
+        type Error = Infallible;
+
+        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+        where
+            I: IntoIterator<Item = Pixel<Self::Color>>,
+        {
+            for Pixel(point, color) in pixels {
+                if point == Point::new(120, 171) {
+                    self.separator = color;
+                }
+                if (140..175).contains(&point.y) && color == RED {
+                    self.error_pixels += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn distance_panel_draws_separator_only_for_trip_without_faults() {
+        let mut state = BoschState::new();
+        for mode in [DistanceMode::Trip, DistanceMode::Total, DistanceMode::Range] {
+            let mut display = DistancePanelProbe {
+                separator: BLACK,
+                error_pixels: 0,
+            };
+            assert!(render_with_distance_mode(&mut display, &state, mode).is_ok());
+            assert_eq!(display.separator == DIVIDER, mode == DistanceMode::Trip);
+            assert_eq!(display.error_pixels, 0);
+        }
+        state.battery_faults[0] = 0x31;
+        let mut display = DistancePanelProbe {
+            separator: BLACK,
+            error_pixels: 0,
+        };
+        assert!(render_with_distance_mode(&mut display, &state, DistanceMode::Trip).is_ok());
+        assert_ne!(display.separator, DIVIDER);
+        assert!(display.error_pixels > 0);
+    }
+
+    #[test]
+    fn distance_modes_cycle_and_are_locked_while_a_fault_is_active() {
+        let mut state = BoschState::new();
+        assert!(DistanceMode::Trip.next(&state) == DistanceMode::Total);
+        assert!(DistanceMode::Total.next(&state) == DistanceMode::Range);
+        assert!(DistanceMode::Range.next(&state) == DistanceMode::Trip);
+
+        state.battery_faults[2] = 42;
+        assert_eq!(active_fault(&state), Some(("BAT", 42)));
+        for mode in [DistanceMode::Trip, DistanceMode::Total, DistanceMode::Range] {
+            assert!(mode.next(&state) == mode);
+        }
+        state.drive_unit_faults[3] = 17;
+        assert_eq!(active_fault(&state), Some(("DU", 17)));
+        state.drive_unit_faults[3] = 0;
+        state.battery_faults[2] = 0;
+        assert_eq!(active_fault(&state), None);
+        assert!(DistanceMode::Range.next(&state) == DistanceMode::Trip);
+    }
 
     #[test]
     fn speed_conversion_rounds_and_clamps() {

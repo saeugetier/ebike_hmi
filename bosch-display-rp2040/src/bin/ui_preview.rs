@@ -62,9 +62,22 @@ fn main() -> Result<(), &'static str> {
                         changed = true;
                     }
                     Keycode::T => {
-                        distance_mode = match distance_mode {
-                            DistanceMode::Trip => DistanceMode::Total,
-                            DistanceMode::Total => DistanceMode::Trip,
+                        distance_mode = distance_mode.next(&state);
+                        changed = true;
+                    }
+                    Keycode::F => {
+                        state.drive_unit_faults[0] = if state.drive_unit_faults[0] == 0 {
+                            0x21
+                        } else {
+                            0
+                        };
+                        changed = true;
+                    }
+                    Keycode::B => {
+                        state.battery_faults[0] = if state.battery_faults[0] == 0 {
+                            0x31
+                        } else {
+                            0
                         };
                         changed = true;
                     }
@@ -99,6 +112,7 @@ fn demo_state() -> BoschState {
     state.speed_kmh = 24.0;
     state.odometer_m = 123_456_000;
     state.trip_m = 22_123_800;
+    state.range_km = 65;
     state.speed_stat_tenths = 216;
     state.battery_layout = BatteryLayout::FirmwareGauge;
     state.battery_bars = 4;

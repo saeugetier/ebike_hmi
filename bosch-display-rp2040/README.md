@@ -57,7 +57,12 @@ The round display is organized into four information areas:
 - **Speedometer:** Analog 0–50 km/h needle, colored progress arc, tick marks,
   and a large digital speed readout.
 - **Distance:** TRIP shows trip distance and the reported average/maximum speed
-  statistic. TOTAL shows the odometer reading.
+  statistic, TOTAL shows the odometer, and RANGE shows the remaining range.
+  An active fault replaces this area with its source (DU or BAT) and raw
+  hexadecimal error code. Drive Unit faults take precedence over battery
+  faults; within each list, the first nonzero code is shown. Distance-mode
+  switching is disabled until all reported fault codes clear, after which the
+  previously selected mode returns.
 - **Assist:** ECO, SPORT, SPEED, and TOUR are shown together. The selected
   riding mode is highlighted and the assist level (0–3) is shown prominently
   between SPORT and SPEED. Assist level 0 represents OFF.
@@ -71,7 +76,7 @@ The five display buttons are assigned as follows:
 |---|---:|---:|---|---|
 | SW1 | GPIO16 | 1 | Bottom right | Increase assist level |
 | SW2 | GPIO17 | 3 | Bottom left | Decrease assist level |
-| SW3 | GPIO18 | 5 | Left | Short press: switch between ODO and TRIP. Long press: reset trip distance. |
+| SW3 | GPIO18 | 5 | Left | Short press: cycle TRIP, ODO/TOTAL, and RANGE (disabled while a fault is active). Long press: reset trip distance. |
 | SW4 | GPIO19 | 7 | Right | Cycle through ECO, SPORT, SPEED, and TOUR |
 | SW5 | GPIO20 | 9 | Top | Short press: change display brightness. Long press: turn the light on, when supported. |
 
@@ -124,9 +129,9 @@ cargo run --release --target thumbv6m-none-eabi --features firmware
 
 The UI preview opens a 3× scaled display window. Use left/right to change speed,
 up/down to change battery bars, `M` to cycle assist modes, `O` for OFF,
-Page Up/Down to change assist level, `T` to toggle TRIP/TOTAL, `I` to toggle
+Page Up/Down to change assist level, `T` to cycle TRIP/TOTAL/RANGE, `I` to toggle
 metric/imperial units, `C` to toggle CAN/demo status, `L` to toggle the light,
-and Escape or `Q` to quit.
+`F` and `B` to toggle Drive Unit and battery faults, and Escape or `Q` to quit.
 
 ### Manual flashing (no probe, USB mass-storage)
 

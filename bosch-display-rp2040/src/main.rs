@@ -66,7 +66,7 @@ use embedded_graphics::{
 };
 use embedded_graphics_framebuf::FrameBuf;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::{AtomicBool, AtomicU8, Ordering};
 use {defmt_rtt as _, panic_probe as _};
 
 // embassy-usb-driver (transitive dep of embassy-rp) uses defmt 1.x and expects
@@ -99,7 +99,7 @@ const DEMO_WHEN_NO_CAN: bool = true;
 // ─── Shared state ────────────────────────────────────────────────────────────
 
 static STATE: Mutex<CriticalSectionRawMutex, BoschState> = Mutex::new(BoschState::new());
-static DISTANCE_MODE_TOTAL: AtomicBool = AtomicBool::new(false);
+static DISTANCE_MODE: AtomicU8 = AtomicU8::new(ui::DistanceMode::Trip as u8);
 static TRIP_RESET_REQUESTED: AtomicBool = AtomicBool::new(false);
 const BRIGHTNESS_LEVELS: [u8; 4] = [100, 50, 12, 5];
 
@@ -321,7 +321,9 @@ async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<'static>) {
         }
         match events[2] {
             ButtonEvent::ShortPress => {
-                DISTANCE_MODE_TOTAL.fetch_xor(true, Ordering::Relaxed);
+                let state = STATE.lock().await;
+                let current = ui::DistanceMode::from_index(DISTANCE_MODE.load(Ordering::Relaxed));
+                DISTANCE_MODE.store(current.next(&state) as u8, Ordering::Relaxed);
             }
             ButtonEvent::LongPress => {
                 STATE.lock().await.trip_m = 0;
@@ -521,11 +523,7 @@ async fn display_task(
             let guard = STATE.lock().await;
             guard.clone()
         };
-        let distance_mode = if DISTANCE_MODE_TOTAL.load(Ordering::Relaxed) {
-            ui::DistanceMode::Total
-        } else {
-            ui::DistanceMode::Trip
-        };
+        let distance_mode = ui::DistanceMode::from_index(DISTANCE_MODE.load(Ordering::Relaxed));
 
         if last_state.as_ref() != Some(&state) || last_distance_mode != Some(distance_mode) {
             match ui::render_with_distance_mode(&mut fb, &state, distance_mode) {
