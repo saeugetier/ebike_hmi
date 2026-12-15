@@ -76,7 +76,7 @@ The five display buttons are assigned as follows:
 |---|---:|---:|---|---|
 | SW1 | GPIO16 | 1 | Bottom right | Increase assist level |
 | SW2 | GPIO17 | 3 | Bottom left | Decrease assist level |
-| SW3 | GPIO18 | 5 | Left | Short press: cycle TRIP, ODO/TOTAL, and RANGE (disabled while a fault is active). Long press: reset trip distance. |
+| SW3 | GPIO18 | 5 | Left | Short press: cycle TRIP, ODO/TOTAL, and RANGE (disabled while a fault is active). Long press: reset trip distance only while TRIP is visible. |
 | SW4 | GPIO19 | 7 | Right | Cycle through ECO, SPORT, SPEED, and TOUR |
 | SW5 | GPIO20 | 9 | Top | Short press: change display brightness. Long press: turn the light on, when supported. |
 
@@ -87,9 +87,10 @@ The firmware polls the buttons every 10 ms and debounces input. Long presses
 are recognized after approximately 750 ms. SW5 short presses cycle backlight
 brightness through approximately logarithmic 100%, 50%, 12%, and 5%
 stages; its long press requests the headlight only when the Drive Unit reports
-that a light is installed. SW3 long press clears the displayed trip value and
-queues the one-shot trip-reset flag for the next HMI `0x40` frame. The PC
-preview also supports keyboard controls for testing.
+that a light is installed. While TRIP is visible and no fault is displayed,
+SW3 long press clears the trip value and queues the one-shot trip-reset flag
+for the next HMI `0x40` frame. The PC preview also supports keyboard controls
+for testing.
 
 ## HMI simulation (optional)
 
