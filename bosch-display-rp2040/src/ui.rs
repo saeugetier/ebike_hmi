@@ -64,6 +64,14 @@ impl DistanceMode {
             Self::Range => Self::Trip,
         }
     }
+
+    pub fn reset_trip_if_visible(self, state: &mut BoschState) -> bool {
+        if self != Self::Trip || active_fault(state).is_some() {
+            return false;
+        }
+        state.trip_m = 0;
+        true
+    }
 }
 
 pub fn active_fault(state: &BoschState) -> Option<(&'static str, u8)> {
@@ -689,6 +697,30 @@ fn soc_color(soc: u8) -> Rgb565 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trip_reset_requires_visible_trip_without_faults() {
+        let mut state = BoschState::new();
+        for mode in [DistanceMode::Total, DistanceMode::Range] {
+            state.trip_m = 12_345;
+            assert!(!mode.reset_trip_if_visible(&mut state));
+            assert_eq!(state.trip_m, 12_345);
+        }
+        for battery_fault in [false, true] {
+            state.trip_m = 12_345;
+            if battery_fault {
+                state.drive_unit_faults[0] = 0;
+                state.battery_faults[0] = 2;
+            } else {
+                state.drive_unit_faults[0] = 1;
+            }
+            assert!(!DistanceMode::Trip.reset_trip_if_visible(&mut state));
+            assert_eq!(state.trip_m, 12_345);
+        }
+        state.battery_faults[0] = 0;
+        assert!(DistanceMode::Trip.reset_trip_if_visible(&mut state));
+        assert_eq!(state.trip_m, 0);
+    }
     use core::convert::Infallible;
     use embedded_graphics::{prelude::OriginDimensions, Pixel};
 

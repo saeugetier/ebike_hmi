@@ -326,8 +326,11 @@ async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<'static>) {
                 DISTANCE_MODE.store(current.next(&state) as u8, Ordering::Relaxed);
             }
             ButtonEvent::LongPress => {
-                STATE.lock().await.trip_m = 0;
-                TRIP_RESET_REQUESTED.store(true, Ordering::Relaxed);
+                let mut state = STATE.lock().await;
+                let current = ui::DistanceMode::from_index(DISTANCE_MODE.load(Ordering::Relaxed));
+                if current.reset_trip_if_visible(&mut state) {
+                    TRIP_RESET_REQUESTED.store(true, Ordering::Relaxed);
+                }
             }
             _ => {}
         }
