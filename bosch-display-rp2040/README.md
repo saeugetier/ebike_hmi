@@ -147,7 +147,9 @@ elf2uf2-rs ../target/thumbv6m-none-eabi/release/bosch-display-rp2040 bosch-displ
 
 ```
 src/
-  main.rs       – Embassy entry point, peripheral init, task spawning
+  main.rs       – Embassy entry point, hardware initialization, task coordination
+  buttons.rs    – active-low button debounce, actions, and backlight control
+  demo.rs       – synthetic display state when CAN is unavailable
   protocol.rs   – CAN message IDs, parser, shared state (BoschState)
   mcp2515.rs    – Blocking SPI driver for the MCP2515 CAN controller
   ui.rs         – embedded-gui dashboard for the round LCD
