@@ -202,48 +202,19 @@ pub struct CanFrame {
 /// Returns `true` if the frame was recognised.
 pub fn parse_frame(frame: &CanFrame, state: &mut BoschState) -> bool {
     match frame.id {
-        CAN_ID_DU_INIT => {
-            parse_du_init(frame, state);
-            true
-        }
-        CAN_ID_DU_SPEED => {
-            parse_du_speed(frame, state);
-            true
-        }
-        CAN_ID_DU_RANGE => {
-            parse_du_range(frame, state);
-            true
-        }
-        CAN_ID_DU_STATS => {
-            parse_du_stats(frame, state);
-            true
-        }
-        CAN_ID_DU_FAULTS => {
-            parse_faults(frame, &mut state.drive_unit_faults);
-            true
-        }
-        CAN_ID_DU_CHALLENGE => {
-            parse_auth(frame, &mut state.last_challenge);
-            true
-        }
-        CAN_ID_BP_STATUS => {
-            parse_bp_status(frame, state);
-            true
-        }
-        CAN_ID_BP_FAULTS => {
-            parse_faults(frame, &mut state.battery_faults);
-            true
-        }
-        CAN_ID_BP_RESPONSE => {
-            parse_auth(frame, &mut state.last_response);
-            true
-        }
-        CAN_ID_HMI_CONTROL => {
-            parse_hmi_control(frame, state);
-            true
-        }
-        _ => false,
+        CAN_ID_DU_INIT => parse_du_init(frame, state),
+        CAN_ID_DU_SPEED => parse_du_speed(frame, state),
+        CAN_ID_DU_RANGE => parse_du_range(frame, state),
+        CAN_ID_DU_STATS => parse_du_stats(frame, state),
+        CAN_ID_DU_FAULTS => parse_faults(frame, &mut state.drive_unit_faults),
+        CAN_ID_DU_CHALLENGE => parse_auth(frame, &mut state.last_challenge),
+        CAN_ID_BP_STATUS => parse_bp_status(frame, state),
+        CAN_ID_BP_FAULTS => parse_faults(frame, &mut state.battery_faults),
+        CAN_ID_BP_RESPONSE => parse_auth(frame, &mut state.last_response),
+        CAN_ID_HMI_CONTROL => parse_hmi_control(frame, state),
+        _ => return false,
     }
+    true
 }
 
 // ─── Private sub-parsers ────────────────────────────────────────────────────
@@ -355,6 +326,34 @@ mod tests {
 
     fn frame(id: u32, dlc: u8, data: [u8; 8]) -> CanFrame {
         CanFrame { id, dlc, data }
+    }
+
+    // Purpose: Verify recognition is based on the CAN ID, not payload length.
+    // Precondition: Each supported ID is paired with an empty payload.
+    // Test: Parse every known ID with DLC zero and one unknown ID.
+    // Evaluation of Results: Known IDs return true, unknown IDs return false, and state is unchanged.
+    #[test]
+    fn recognizes_supported_ids_even_when_frames_are_empty() {
+        let ids = [
+            CAN_ID_DU_INIT,
+            CAN_ID_DU_SPEED,
+            CAN_ID_DU_RANGE,
+            CAN_ID_DU_STATS,
+            CAN_ID_DU_FAULTS,
+            CAN_ID_DU_CHALLENGE,
+            CAN_ID_BP_STATUS,
+            CAN_ID_BP_FAULTS,
+            CAN_ID_BP_RESPONSE,
+            CAN_ID_HMI_CONTROL,
+        ];
+        let mut state = BoschState::new();
+        let original = state.clone();
+        for id in ids {
+            assert!(parse_frame(&frame(id, 0, [0xFF; 8]), &mut state));
+            assert!(state == original);
+        }
+        assert!(!parse_frame(&frame(0x7FF, 0, [0xFF; 8]), &mut state));
+        assert!(state == original);
     }
 
     // Purpose: Verify decoding of odometer, speed, and status flags from a DU speed frame.
