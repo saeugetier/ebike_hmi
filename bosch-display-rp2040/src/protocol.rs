@@ -225,8 +225,8 @@ fn parse_du_speed(f: &CanFrame, s: &mut BoschState) {
         return;
     }
     let d = &f.data;
-    s.odometer_m = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
-    let raw_speed = u16::from_be_bytes([d[4], d[5]]);
+    s.odometer_m = read_u32_be(d, 0);
+    let raw_speed = read_u16_be(d, 4);
     s.speed_kmh = raw_speed as f32 / 10.0;
     s.light_on = d[6] & 0x01 != 0;
     s.assist_suppressed = d[6] & 0x02 != 0;
@@ -236,8 +236,8 @@ fn parse_du_speed(f: &CanFrame, s: &mut BoschState) {
 fn parse_du_range(f: &CanFrame, s: &mut BoschState) {
     if f.dlc >= 7 {
         let d = &f.data;
-        s.speed_stat_tenths = u16::from_be_bytes([d[0], d[1]]);
-        s.trip_m = u32::from_be_bytes([d[2], d[3], d[4], d[5]]);
+        s.speed_stat_tenths = read_u16_be(d, 0);
+        s.trip_m = read_u32_be(d, 2);
         s.range_km = d[6];
     }
 }
@@ -248,7 +248,7 @@ fn parse_du_stats(f: &CanFrame, s: &mut BoschState) {
         return;
     }
     let d = &f.data;
-    s.op_time_s = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+    s.op_time_s = read_u32_be(d, 0);
     s.power_raw = d[7].min(DU_POWER_MAX);
 }
 
@@ -311,6 +311,19 @@ fn parse_hmi_control(f: &CanFrame, s: &mut BoschState) {
         s.walk_assist_active = control & 0x80 != 0;
         s.settings = f.data[2];
     }
+}
+
+fn read_u16_be(data: &[u8; 8], offset: usize) -> u16 {
+    u16::from_be_bytes([data[offset], data[offset + 1]])
+}
+
+fn read_u32_be(data: &[u8; 8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+    ])
 }
 
 // ─── HMI frame builder ──────────────────────────────────────────────────────
