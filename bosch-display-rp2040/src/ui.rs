@@ -96,6 +96,18 @@ pub enum UiError<E> {
     Draw(E),
 }
 
+struct DistancePanelLabels<'a> {
+    mode: DistanceMode,
+    trip_value: &'a str,
+    trip_unit_x: i32,
+    average_speed: &'a str,
+    total_distance: &'a str,
+    range: &'a str,
+    distance_unit: &'a str,
+    speed_unit: &'a str,
+    fault: Option<(&'a str, &'a str)>,
+}
+
 impl<E> From<GuiError> for UiError<E> {
     fn from(_: GuiError) -> Self {
         Self::Gui
@@ -156,135 +168,22 @@ where
         write!(fault_code, "0x{:02X}", code).ok();
     }
 
+    let panel_labels = DistancePanelLabels {
+        mode: distance_mode,
+        trip_value: trip_value.as_str(),
+        trip_unit_x,
+        average_speed: average_speed_value.as_str(),
+        total_distance: total_distance.as_str(),
+        range: range_value.as_str(),
+        distance_unit,
+        speed_unit,
+        fault: fault.map(|_| (fault_label.as_str(), fault_code.as_str())),
+    };
     let mut gui = GuiContext::<40, 4, 32>::new(Rect::new(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT));
 
-    if demo_mode {
-        add_label(&mut gui, 64, 106, "DEMO", YELLOW, FontId::Medium4x7)?;
-    }
-
-    let speed_font = FontId::Vector(3);
-    add_centered_label(
-        &mut gui,
-        speed.as_str(),
-        SPEED_READOUT_CENTER_Y - speed_font.line_height() as i32 / 2,
-        SOFT_WHITE,
-        speed_font,
-    )?;
-    add_centered_label(&mut gui, speed_unit, 105, LIGHT_BLUE, FontId::Medium4x7)?;
-
-    let tick_labels = if imperial {
-        ["0", "6", "12", "19", "25", "31"]
-    } else {
-        ["0", "10", "20", "30", "40", "50"]
-    };
-    for (tick, label) in tick_labels.iter().enumerate() {
-        let kmh = tick * 10;
-        let angle = 180.0 + kmh as f32 / 50.0 * 180.0;
-        let point = polar(DIAL_CENTER, 83, angle);
-        add_centered_label_at(
-            &mut gui,
-            point.x,
-            point.y - FontId::Medium4x7.line_height() as i32 / 2,
-            label,
-            SOFT_WHITE,
-            FontId::Medium4x7,
-        )?;
-    }
-
-    if fault.is_some() {
-        add_centered_label(&mut gui, fault_label.as_str(), 140, RED, FontId::Medium4x7)?;
-        add_centered_label(&mut gui, fault_code.as_str(), 149, RED, FontId::Vector(2))?;
-    } else {
-        match distance_mode {
-            DistanceMode::Trip => {
-                add_label(&mut gui, 23, 140, "TRIP", LIGHT_BLUE, FontId::Medium4x7)?;
-                add_label(
-                    &mut gui,
-                    23,
-                    149,
-                    trip_value.as_str(),
-                    SOFT_WHITE,
-                    FontId::Vector(2),
-                )?;
-                add_label(
-                    &mut gui,
-                    trip_unit_x,
-                    163,
-                    distance_unit,
-                    LIGHT_BLUE,
-                    FontId::Medium4x7,
-                )?;
-                add_label(&mut gui, 128, 140, "Ø SPEED", LIGHT_BLUE, FontId::Medium4x7)?;
-                add_label(
-                    &mut gui,
-                    128,
-                    149,
-                    average_speed_value.as_str(),
-                    SOFT_WHITE,
-                    FontId::Vector(2),
-                )?;
-                add_label(
-                    &mut gui,
-                    193,
-                    163,
-                    speed_unit,
-                    LIGHT_BLUE,
-                    FontId::Medium4x7,
-                )?;
-            }
-            DistanceMode::Total | DistanceMode::Range => {
-                let (label, distance) = if distance_mode == DistanceMode::Total {
-                    ("TOTAL", total_distance.as_str())
-                } else {
-                    ("RANGE", range_value.as_str())
-                };
-                add_centered_label(&mut gui, label, 140, LIGHT_BLUE, FontId::Medium4x7)?;
-                let number_width = distance.len() as i32 * FontId::Vector(2).advance() as i32;
-                let unit_width = distance_unit.len() as i32 * FontId::Medium4x7.advance() as i32;
-                let total_width = number_width + 4 + unit_width;
-                let start_x = CENTER_X - total_width / 2;
-                add_label(
-                    &mut gui,
-                    start_x,
-                    149,
-                    distance,
-                    SOFT_WHITE,
-                    FontId::Vector(2),
-                )?;
-                add_label(
-                    &mut gui,
-                    start_x + number_width + 4,
-                    163,
-                    distance_unit,
-                    LIGHT_BLUE,
-                    FontId::Medium4x7,
-                )?;
-            }
-        }
-    }
-
-    let mode_names = ["ECO", "SPORT", "SPEED", "TOUR"];
-    let level_labels = ["0", "1", "2", "3"];
-    for index in 0..mode_names.len() {
-        let active = active_mode == Some(index);
-        let mode_color = if active { CYAN } else { DARK_GRAY };
-        add_centered_label_at(
-            &mut gui,
-            MODE_CENTERS[index],
-            181,
-            mode_names[index],
-            mode_color,
-            FontId::Medium4x7,
-        )?;
-    }
-    add_centered_label_at(
-        &mut gui,
-        CENTER_X,
-        177,
-        level_labels[state.assist_level.min(3) as usize],
-        SOFT_WHITE,
-        FontId::Vector(2),
-    )?;
+    add_speedometer_labels(&mut gui, speed.as_str(), speed_unit, imperial, demo_mode)?;
+    add_distance_panel_labels(&mut gui, &panel_labels)?;
+    add_assist_labels(&mut gui, state, active_mode)?;
     gui.render(display).map_err(UiError::Draw)?;
     draw_dashboard_art(
         display,
@@ -296,6 +195,150 @@ where
         battery_color,
     )
     .map_err(UiError::Draw)
+}
+
+fn add_speedometer_labels<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
+    gui: &mut GuiContext<'a, NODES, EVENTS, DIRTY>,
+    speed: &'a str,
+    speed_unit: &'a str,
+    imperial: bool,
+    demo_mode: bool,
+) -> Result<(), GuiError> {
+    if demo_mode {
+        add_label(gui, 64, 106, "DEMO", YELLOW, FontId::Medium4x7)?;
+    }
+
+    let speed_font = FontId::Vector(3);
+    add_centered_label(
+        gui,
+        speed,
+        SPEED_READOUT_CENTER_Y - speed_font.line_height() as i32 / 2,
+        SOFT_WHITE,
+        speed_font,
+    )?;
+    add_centered_label(gui, speed_unit, 105, LIGHT_BLUE, FontId::Medium4x7)?;
+
+    let tick_labels = if imperial {
+        ["0", "6", "12", "19", "25", "31"]
+    } else {
+        ["0", "10", "20", "30", "40", "50"]
+    };
+    for (tick, label) in tick_labels.iter().enumerate() {
+        let kmh = tick * 10;
+        let angle = 180.0 + kmh as f32 / 50.0 * 180.0;
+        let point = polar(DIAL_CENTER, 83, angle);
+        add_centered_label_at(
+            gui,
+            point.x,
+            point.y - FontId::Medium4x7.line_height() as i32 / 2,
+            label,
+            SOFT_WHITE,
+            FontId::Medium4x7,
+        )?;
+    }
+    Ok(())
+}
+
+fn add_distance_panel_labels<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
+    gui: &mut GuiContext<'a, NODES, EVENTS, DIRTY>,
+    labels: &DistancePanelLabels<'a>,
+) -> Result<(), GuiError> {
+    if let Some((title, code)) = labels.fault {
+        add_centered_label(gui, title, 140, RED, FontId::Medium4x7)?;
+        return add_centered_label(gui, code, 149, RED, FontId::Vector(2));
+    }
+
+    match labels.mode {
+        DistanceMode::Trip => {
+            add_label(gui, 23, 140, "TRIP", LIGHT_BLUE, FontId::Medium4x7)?;
+            add_label(
+                gui,
+                23,
+                149,
+                labels.trip_value,
+                SOFT_WHITE,
+                FontId::Vector(2),
+            )?;
+            add_label(
+                gui,
+                labels.trip_unit_x,
+                163,
+                labels.distance_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+            add_label(gui, 128, 140, "Ø SPEED", LIGHT_BLUE, FontId::Medium4x7)?;
+            add_label(
+                gui,
+                128,
+                149,
+                labels.average_speed,
+                SOFT_WHITE,
+                FontId::Vector(2),
+            )?;
+            add_label(
+                gui,
+                193,
+                163,
+                labels.speed_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+        }
+        DistanceMode::Total | DistanceMode::Range => {
+            let (title, distance) = match labels.mode {
+                DistanceMode::Total => ("TOTAL", labels.total_distance),
+                DistanceMode::Range => ("RANGE", labels.range),
+                DistanceMode::Trip => unreachable!(),
+            };
+            add_centered_label(gui, title, 140, LIGHT_BLUE, FontId::Medium4x7)?;
+            let number_width = distance.len() as i32 * FontId::Vector(2).advance() as i32;
+            let unit_width = labels.distance_unit.len() as i32 * FontId::Medium4x7.advance() as i32;
+            let start_x = CENTER_X - (number_width + 4 + unit_width) / 2;
+            add_label(gui, start_x, 149, distance, SOFT_WHITE, FontId::Vector(2))?;
+            add_label(
+                gui,
+                start_x + number_width + 4,
+                163,
+                labels.distance_unit,
+                LIGHT_BLUE,
+                FontId::Medium4x7,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn add_assist_labels<'a, const NODES: usize, const EVENTS: usize, const DIRTY: usize>(
+    gui: &mut GuiContext<'a, NODES, EVENTS, DIRTY>,
+    state: &BoschState,
+    active_mode: Option<usize>,
+) -> Result<(), GuiError> {
+    let mode_names = ["ECO", "SPORT", "SPEED", "TOUR"];
+    let level_labels = ["0", "1", "2", "3"];
+    for index in 0..mode_names.len() {
+        let color = if active_mode == Some(index) {
+            CYAN
+        } else {
+            DARK_GRAY
+        };
+        add_centered_label_at(
+            gui,
+            MODE_CENTERS[index],
+            181,
+            mode_names[index],
+            color,
+            FontId::Medium4x7,
+        )?;
+    }
+    add_centered_label_at(
+        gui,
+        CENTER_X,
+        177,
+        level_labels[state.assist_level.min(3) as usize],
+        SOFT_WHITE,
+        FontId::Vector(2),
+    )
 }
 
 fn draw_dashboard_art<D>(
