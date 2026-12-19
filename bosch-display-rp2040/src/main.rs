@@ -139,6 +139,11 @@ type LcdDisplay = mipidsi::Display<
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
+    let backlight_pwm = Pwm::new_output_b(p.PWM_SLICE4, p.PIN_25, PwmConfig::default());
+    let (_, backlight_channel) = backlight_pwm.split();
+    let mut backlight = backlight_channel.unwrap();
+    backlight.set_duty_cycle_percent(0).unwrap();
+
     // ── LCD SPI1 ─────────────────────────────────────────────────────────────
     // The GC9A01A only needs MOSI; we use GP28 as a dummy MISO because the
     // embassy-rp full-duplex constructor requires a MISO pin.  GP28 maps to
@@ -170,7 +175,7 @@ async fn main(spawner: Spawner) {
     };
 
     let di = SPIInterface::new(spi_dev, lcd_dc);
-    let display = Builder::new(GC9A01, di)
+    let mut display = Builder::new(GC9A01, di)
         // Waveshare RP2040-LCD-1.28 commonly needs BGR + inverted color mode.
         .color_order(ColorOrder::Bgr)
         .invert_colors(ColorInversion::Inverted)
@@ -178,10 +183,7 @@ async fn main(spawner: Spawner) {
         .init(&mut Delay)
         .unwrap();
 
-    // GP25 is PWM4B; start at full brightness and let SW5 cycle dimmer levels.
-    let backlight_pwm = Pwm::new_output_b(p.PWM_SLICE4, p.PIN_25, PwmConfig::default());
-    let (_, backlight_channel) = backlight_pwm.split();
-    let mut backlight = backlight_channel.unwrap();
+    display.clear(Rgb565::BLACK).unwrap();
     backlight
         .set_duty_cycle_percent(buttons::BRIGHTNESS_LEVELS[0])
         .unwrap();
@@ -344,18 +346,6 @@ async fn display_task(mut display: LcdDisplay) {
 
     let fb_mem: &mut [Rgb565; 240 * 240] = unsafe { &mut *core::ptr::addr_of_mut!(FRAMEBUFFER) };
     let mut fb = FrameBuf::new(fb_mem, 240, 240);
-
-    match ui::clear_screen(&mut fb) {
-        Ok(()) => {
-            if display
-                .fill_contiguous(&full_area, fb.data.iter().copied())
-                .is_err()
-            {
-                defmt::warn!("LCD update failed");
-            }
-        }
-        Err(_) => defmt::warn!("Framebuffer clear failed"),
-    }
 
     loop {
         let state = {
