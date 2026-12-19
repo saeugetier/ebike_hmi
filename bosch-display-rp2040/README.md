@@ -77,8 +77,8 @@ The five display buttons are assigned as follows:
 | SW1 | GPIO16 | 1 | Bottom right | Increase assist level |
 | SW2 | GPIO17 | 3 | Bottom left | Decrease assist level |
 | SW3 | GPIO18 | 5 | Left | Short press: cycle TRIP, ODO/TOTAL, and RANGE (disabled while a fault is active). Long press: reset trip distance only while TRIP is visible. |
-| SW4 | GPIO19 | 7 | Right | Cycle through ECO, SPORT, SPEED, and TOUR |
-| SW5 | GPIO20 | 9 | Top | Short press: change display brightness. Long press: turn the light on, when supported. |
+| SW4 | GPIO19 | 7 | Right | Short press: change display brightness. Long press: turn the light on, when supported. |
+| SW5 | GPIO20 | 9 | Top | Cycle through ECO, SPORT, SPEED, and TOUR |
 
 Configure these GPIOs as inputs with pull-ups. Each button connects its GPIO to
 GND when pressed, so the input reads HIGH when released and LOW when pressed.

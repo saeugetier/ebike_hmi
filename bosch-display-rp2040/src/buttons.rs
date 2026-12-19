@@ -127,11 +127,7 @@ pub(super) async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<
             }
             _ => {}
         }
-        if events[3] == ButtonEvent::Pressed {
-            let mut state = STATE.lock().await;
-            cycle_ride_mode(&mut state);
-        }
-        match events[4] {
+        match events[3] {
             ButtonEvent::ShortPress => {
                 brightness_index =
                     ((brightness_index as usize + 1) % BRIGHTNESS_LEVELS.len()) as u8;
@@ -147,6 +143,10 @@ pub(super) async fn button_task(buttons: ButtonInputs, mut backlight: PwmOutput<
                 }
             }
             _ => {}
+        }
+        if events[4] == ButtonEvent::Pressed {
+            let mut state = STATE.lock().await;
+            cycle_ride_mode(&mut state);
         }
     }
 }
