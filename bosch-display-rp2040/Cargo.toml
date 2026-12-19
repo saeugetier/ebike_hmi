@@ -3,6 +3,7 @@ name = "bosch-display-rp2040"
 version = "0.1.0"
 edition = "2021"
 description = "Bosch Classic Gen1 Pedelec – CAN display firmware for Waveshare RP2040-LCD-1.28"
+license = "GPL-3.0-or-later"
 
 [features]
 default = []
