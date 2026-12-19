@@ -4,6 +4,31 @@ Embedded Rust firmware for the **Waveshare RP2040-LCD-1.28** board that
 connects to a Bosch Classic (Gen 1) pedelec CAN bus and displays live bike
 data on the board's built-in 240 × 240 round LCD.
 
+## Safety Notes
+
+This project is intended for private educational use. It is an experimental,
+unverified recreation based on unverified observations. It is not an official
+Bosch product or replacement part and is not endorsed by Bosch.
+
+The intended purpose is to display information and adjust the assistance level
+while emulating aspects of the original display. The firmware also transmits
+control messages, including ride mode, light and trip reset requests. Unintended
+effects on the drive system cannot be ruled out, including when a function is
+intended only for display.
+
+Users are responsible for assessing the risks and taking appropriate safety
+measures. Test only in a controlled environment and do not rely on this project
+for safe vehicle operation.
+
+The project is provided without warranty or guarantee. See the applicable
+[license terms](../LICENSE.md) for warranty and liability provisions.
+
+## License
+
+Project software and documentation are licensed under GPL-3.0-or-later;
+hardware designs are licensed under CERN-OHL-S-2.0. 
+See [LICENSE.md](../LICENSE.md) for details and third-party material.
+
 ## Hardware
 
 | Component | Details |
@@ -94,8 +119,8 @@ for testing.
 
 ## HMI simulation (optional)
 
-Set `SIMULATE_HMI = true` in `src/main.rs` to act as a drop-in replacement
-for the original 2011/2012 Bosch Classic handlebar display.  
+`SIMULATE_HMI` is `true` by default in `src/main.rs` and emulates aspects of
+the original 2011/2012 Bosch Classic handlebar display.
 The firmware will send `0x40` HMI control frames every 100 ms once the Drive
 Unit startup frame `0x20` has been received.  
 **The real Drive Unit must still be present** to handle battery keepalive
