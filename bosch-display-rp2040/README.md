@@ -10,6 +10,11 @@ This project is intended for private educational use. It is an experimental,
 unverified recreation based on unverified observations. It is not an official
 Bosch product or replacement part and is not endorsed by Bosch.
 
+Bosch and other brand or product names are used only to describe the systems,
+components, or standards that this project references or attempts to emulate.
+Their use does not indicate compatibility, sponsorship, approval, affiliation,
+or any right to use the respective trademarks.
+
 The intended purpose is to display information and adjust the assistance level
 while emulating aspects of the original display. The firmware also transmits
 control messages, including ride mode, light and trip reset requests. Unintended
