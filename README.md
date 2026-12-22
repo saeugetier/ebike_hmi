@@ -24,6 +24,21 @@ official Bosch product and is not endorsed by or affiliated with Bosch.
 - [`can-extension-board/`](can-extension-board/) - files for the CAN extension
   board, where available.
 
+## Source files and provenance
+
+- [`housing/bike_hmi_3.stl`](housing/bike_hmi_3.stl) originates from the
+  [Bosch eBike HMI display backplate model on MakerWorld](https://makerworld.com/de/models/1516024-bosch-ebike-hmi-display-backplate#profileId-1588105).
+  The derived models in `housing/bike_hmi_*.py` and `housing/output/` are
+  modifications or reconstructions based on that mesh and have not been
+  independently verified against an original Bosch part.
+- The RP2040-LCD-1.28 board data, pinout, and manufacturer resources originate
+  from [Waveshare's RP2040-LCD-1.28 documentation](https://www.waveshare.com/wiki/RP2040-LCD-1.28).
+  The firmware and housing integration were developed from these references.
+
+The provenance above is not a license statement. Third-party source files and
+materials remain subject to their respective terms and must not be assumed to
+fall under this project's GPL or CERN-OHL-S-2.0 licenses.
+
 ## Safety Notes
 
 This project is intended for private educational use. It is experimental and
