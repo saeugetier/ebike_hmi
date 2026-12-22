@@ -37,6 +37,12 @@ or software error can therefore have unintended effects on the vehicle system,
 and compatibility cannot be guaranteed. Users must assess the risks and ensure
 appropriate physical, electrical, and operational safety measures before use.
 
+Performance parameters are assumed to be compiled into firmware as fixed
+constants and are therefore very unlikely to be externally changeable through
+this project. No known supported method for changing them is provided or
+verified. It is explicitly not the goal of this project to influence or modify 
+any performance parameters.
+
 Test only in a controlled environment. Do not rely on this project for safe
 vehicle operation. There is no warranty or guarantee; use is entirely at the
 user's risk.
