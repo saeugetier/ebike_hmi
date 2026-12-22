@@ -4,6 +4,10 @@ Experimental software, CAN protocol observations, and CAD housing files for
 researching a Bosch Classic (Gen 1) pedelec display. This repository is not an
 official Bosch product and is not endorsed by or affiliated with Bosch.
 
+![Experimental housing assembly](housing/output/bike_hmi_mit_oberteil.png)
+
+*Render of the experimental housing assembly. Not an official or verified replacement part.*
+
 ## Project Areas
 
 - [`bosch-display-rp2040/`](bosch-display-rp2040/) - Rust firmware for the
